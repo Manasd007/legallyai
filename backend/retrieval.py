@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -11,6 +10,7 @@ import lexical
 import rerank
 from config import get_settings
 from embeddings import embed_query
+from model_loading import load_once
 
 log = logging.getLogger("legally.retrieval")
 
@@ -48,6 +48,21 @@ class RetrievalResult:
     chunks: list[RetrievedChunk] = field(default_factory=list)
     max_similarity: float = 0.0
 
+    @property
+    def max_rerank(self) -> float | None:
+        scores = [c.rerank_score for c in self.chunks if c.rerank_score is not None]
+        return max(scores) if scores else None
+
+    @property
+    def weak(self) -> bool:
+        s = get_settings()
+        if not self.chunks:
+            return True
+        top = self.max_rerank
+        if top is not None:
+            return top < s.weak_rerank_threshold
+        return self.max_similarity < s.similarity_threshold
+
 
 def _resolve_artifact(local_path: str, hub_filename: str) -> str:
     p = Path(local_path)
@@ -72,7 +87,7 @@ def _resolve_artifact(local_path: str, hub_filename: str) -> str:
     )
 
 
-@lru_cache
+@load_once
 def _load_index():
     import faiss
     import pandas as pd

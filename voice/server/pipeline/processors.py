@@ -41,7 +41,6 @@ class TranscriptRepairProcessor(FrameProcessor):
 
 
 class FunctionCallMarkupFilter(FrameProcessor):
-
     def __init__(self, **kwargs) -> None:
         super().__init__(**kwargs)
         self._buffer = ""

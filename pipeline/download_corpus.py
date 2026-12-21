@@ -1,29 +1,3 @@
-"""Phase 0 — download a narrow slice of the Indian SC judgment corpus (brief §5).
-
-Source: "Indian Supreme Court Judgments" on the AWS Open Data Registry
-(CC-BY-4.0), maintained by the Open Justice India project
-(github.com/vanga/indian-supreme-court-judgments). Public bucket, anonymous
-(unsigned) access.
-
-Bucket layout (verified):
-  metadata/parquet/year=YYYY/metadata.parquet     <- structured metadata
-  data/pdf/year=YYYY/english/{path}_EN.pdf         <- per-judgment English PDF
-  data/tar/year=YYYY/english/english.tar           <- whole-year text archive
-
-Parquet columns: title, petitioner, respondent, description, judge,
-  author_judge, citation, case_id, cnr, decision_date, disposal_nature,
-  court, available_languages, raw_html, path, nc_display, scraped_at, year.
-
-This script reads the parquet metadata and, for up to --limit judgments per
-year, downloads the individual English PDF and extracts its text, writing one
-normalized JSON per judgment to data/raw/ for chunk_embed.py.
-
-Per-PDF download keeps small slices cheap. For the FULL corpus, prefer the
-year `english.tar` archives and run embedding on free Kaggle/Colab GPU (brief §3).
-
-Usage:
-  python download_corpus.py --start-year 2015 --end-year 2024 --limit 25
-"""
 from __future__ import annotations
 
 import argparse
@@ -59,13 +33,12 @@ def _read_parquet(s3, year: int):
 
 
 def _extract_pdf_text(data: bytes) -> str:
-    """Extract text from PDF bytes; PyMuPDF first, pypdf fallback."""
     try:
-        import fitz  # PyMuPDF
+        import fitz
 
         with fitz.open(stream=data, filetype="pdf") as doc:
             return "\n".join(page.get_text() for page in doc).strip()
-    except Exception:  # noqa: BLE001 - fall back to pypdf
+    except Exception:  # noqa: BLE001
         try:
             from pypdf import PdfReader
 
@@ -77,7 +50,6 @@ def _extract_pdf_text(data: bytes) -> str:
 
 
 def _normalize_outcome(disposal_nature: str) -> str:
-    """Keep the raw disposal label but tag a coarse binary where obvious."""
     d = (disposal_nature or "").lower()
     if "allow" in d:
         return f"{disposal_nature} (Granted)"

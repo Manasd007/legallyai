@@ -1,15 +1,15 @@
 from __future__ import annotations
 
 import logging
-from functools import lru_cache
 from pathlib import Path
 
 from config import get_settings
+from model_loading import load_once
 
 log = logging.getLogger("legally.classifier")
 
 
-@lru_cache
+@load_once
 def _load():
     s = get_settings()
     local = Path(s.classifier_model_path)

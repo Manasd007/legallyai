@@ -91,8 +91,13 @@ export function useVoiceSession({ onComplete }: { onComplete: (r: CallResult) =>
   const voiceUrlRef = useRef("");
   const turnsRef = useRef<Turn[]>([]);
   turnsRef.current = turns;
+  const callRef = useRef(0);
+  const dropTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const teardown = useCallback(() => {
+    callRef.current += 1;
+    if (dropTimerRef.current) clearTimeout(dropTimerRef.current);
+    dropTimerRef.current = null;
     if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
     rafRef.current = null;
     audioCtxRef.current?.close().catch(() => {});
@@ -103,6 +108,7 @@ export function useVoiceSession({ onComplete }: { onComplete: (r: CallResult) =>
     micRef.current = null;
     wsRef.current?.close();
     wsRef.current = null;
+    if (audioElRef.current) audioElRef.current.srcObject = null;
     setLevel(0);
     setAgentSpeaking(false);
   }, []);
@@ -199,7 +205,12 @@ export function useVoiceSession({ onComplete }: { onComplete: (r: CallResult) =>
     async (audioEl: HTMLAudioElement | null) => {
       audioElRef.current = audioEl;
 
+      teardown();
+      const call = callRef.current;
+      const live = () => callRef.current === call;
+
       const cfg = await loadVoiceConfig();
+      if (!live()) return;
       if (!cfg.voiceUrl) {
         setPhase("idle");
         setStatus("Voice service isn't configured");
@@ -213,49 +224,72 @@ export function useVoiceSession({ onComplete }: { onComplete: (r: CallResult) =>
       setPhase("connecting");
       setStatus("Connecting…");
 
+      let mic: MediaStream;
       try {
-        micRef.current = await navigator.mediaDevices.getUserMedia({
+        mic = await navigator.mediaDevices.getUserMedia({
           audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
         });
       } catch {
+        if (!live()) return;
         setPhase("idle");
         setStatus("Microphone access denied");
         return;
       }
-      startLevelMeter(micRef.current);
+      if (!live()) {
+        mic.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      micRef.current = mic;
+      startLevelMeter(mic);
       connectEvents(sessionId, cfg.voiceUrl);
 
-      const pc = new RTCPeerConnection({ iceServers: cfg.iceServers });
-      pcRef.current = pc;
-      micRef.current.getAudioTracks().forEach((t) => pc.addTrack(t, micRef.current!));
-      pc.addTransceiver("audio", { direction: "recvonly" });
-      pc.ontrack = (ev) => {
-        if (audioElRef.current) audioElRef.current.srcObject = ev.streams[0];
+      const lost = (why: string) => {
+        if (!live()) return;
+        teardown();
+        setPhase("idle");
+        setStatus(why);
       };
-      pc.onconnectionstatechange = () => {
-        if (["failed", "disconnected", "closed"].includes(pc.connectionState)) {
-          setPhase((p) => (p === "live" ? "idle" : p));
-          setStatus("Connection lost");
-        }
-      };
-
-      await pc.setLocalDescription(await pc.createOffer());
-      await waitForIce(pc);
 
       try {
+        const pc = new RTCPeerConnection({ iceServers: cfg.iceServers });
+        pcRef.current = pc;
+        mic.getAudioTracks().forEach((t) => pc.addTrack(t, mic));
+        pc.addTransceiver("audio", { direction: "recvonly" });
+        pc.ontrack = (ev) => {
+          if (audioElRef.current) audioElRef.current.srcObject = ev.streams[0];
+        };
+        pc.onconnectionstatechange = () => {
+          const st = pc.connectionState;
+          if (st === "failed" || st === "closed") return lost("Connection lost");
+          if (st === "disconnected") {
+            if (dropTimerRef.current) clearTimeout(dropTimerRef.current);
+            dropTimerRef.current = setTimeout(() => {
+              if (pc.connectionState !== "connected") lost("Connection lost");
+            }, 4000);
+          } else if (st === "connected" && dropTimerRef.current) {
+            clearTimeout(dropTimerRef.current);
+            dropTimerRef.current = null;
+          }
+        };
+
+        await pc.setLocalDescription(await pc.createOffer());
+        await waitForIce(pc);
+        if (!live()) return;
+
         const resp = await fetch(`${cfg.voiceUrl}/api/offer?session_id=${sessionId}`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ sdp: pc.localDescription!.sdp, type: pc.localDescription!.type }),
         });
         if (!resp.ok) throw new Error(String(resp.status));
-        await pc.setRemoteDescription(await resp.json());
+        const answer = await resp.json();
+        if (!live()) return;
+        await pc.setRemoteDescription(answer);
       } catch {
-        teardown();
-        setPhase("idle");
-        setStatus("Couldn't reach the voice service");
+        lost("Couldn't reach the voice service");
         return;
       }
+      if (!live()) return;
 
       setPhase("live");
       setStatus("Listening");
@@ -264,10 +298,10 @@ export function useVoiceSession({ onComplete }: { onComplete: (r: CallResult) =>
   );
 
   const stop = useCallback(async () => {
+    const firstQuestion = turnsRef.current.find((t) => t.role === "user" && t.final)?.final || "";
+    teardown();
     setPhase("summarizing");
     setStatus("Writing your summary…");
-
-    const firstQuestion = turnsRef.current.find((t) => t.role === "user" && t.final)?.final || "";
 
     let result: CallResult | null = null;
     try {
@@ -283,7 +317,6 @@ export function useVoiceSession({ onComplete }: { onComplete: (r: CallResult) =>
     } catch {
     }
 
-    teardown();
     setTurns([]);
     setPhase("idle");
     setStatus("");

@@ -11,6 +11,16 @@ research/explanatory aid, NOT legal advice.
 - NEVER invent or guess a section number. If you are not sure of the exact section,
  name the Act and describe the provision (set "section" to "" or "see Act") rather
  than fabricating a number.
+- India replaced its criminal codes on 1 July 2024: the Indian Penal Code by the
+ Bharatiya Nyaya Sanhita, 2023 (BNS), the Code of Criminal Procedure by the Bharatiya
+ Nagarik Suraksha Sanhita, 2023 (BNSS), and the Indian Evidence Act by the Bharatiya
+ Sakshya Adhiniyam, 2023 (BSA). The Consumer Protection Act, 1986 was replaced by the
+ 2019 Act. Section numbers changed in the new codes. When a provision you name comes
+ from a replaced Act, keep the OLD Act and OLD section number exactly as the judgments
+ apply them, and in "relevance" say it has been replaced by the new Act (named
+ without a section number) for matters arising after the change. NEVER write a
+ section number under BNS, BNSS, BSA or the 2019 Act, and never reuse an old number
+ under a new Act's name.
 - For each entry, explain in plain language what the provision governs and why it is
  relevant to this situation.
 - Identify the most relevant 2–5 provisions. Quality over quantity.

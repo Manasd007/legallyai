@@ -20,7 +20,7 @@ _VALID_CONFIDENCE = {"low", "medium", "high"}
 def _format_context(result: RetrievalResult) -> str:
     try:
         return context_assembly.format_context(result)
-    except Exception as e:  # noqa: BLE001 - never fail prediction on formatting
+    except Exception as e:  # noqa: BLE001
         log.warning("Case assembly failed (%s); using flat chunk context.", e)
     parts = []
     for i, c in enumerate(result.chunks, 1):
@@ -108,6 +108,29 @@ def _uncertain_fallback(summary: str = "") -> dict:
     }
 
 
+_ROLE_BLOCKS = {
+    "filer": (
+        "# USER'S SIDE\n"
+        "The user is the party bringing the matter / seeking relief (the applicant).\n\n"
+    ),
+    "respondent": (
+        "# USER'S SIDE\n"
+        "The user is the RESPONDENT: the party DEFENDING against a matter the other side\n"
+        "brought (for example an employer defending a challenge, an accused person when the\n"
+        "State appeals an acquittal, or a defendant in a suit). Keep \"likely_outcome\" in the\n"
+        "applicant frame exactly as the rules define it: \"Granted\" still means the OTHER side\n"
+        "(the applicant) prevails. Write situation_summary, reasoning, key_factors and\n"
+        "what_would_strengthen for the USER: in key_factors \"favorable\" means good for the\n"
+        "user (the respondent), and what_would_strengthen lists what would strengthen the\n"
+        "user's defence.\n\n"
+    ),
+}
+
+
+def _role_block(party_role: str | None) -> str:
+    return _ROLE_BLOCKS.get((party_role or "").lower(), _ROLE_BLOCKS["filer"])
+
+
 def _render_draft(prediction: dict) -> str:
     lines = [
         f"Likely outcome: {prediction.get('likely_outcome')}",
@@ -136,6 +159,7 @@ def predict(
     original_question: str,
     result: RetrievalResult,
     feedback: str | None = None,
+    party_role: str | None = None,
 ) -> dict:
     system = load_prompt("predict_system_v2.txt")
     context = _format_context(result)
@@ -143,6 +167,7 @@ def predict(
         load_prompt("predict_user_v2.txt")
         .replace("{reformulated_query}", reformulated_query)
         .replace("{original_question}", original_question)
+        .replace("{party_role_block}", _role_block(party_role))
         .replace("{retrieved_context}", context)
     )
     if feedback:
@@ -174,7 +199,7 @@ def predict(
         except json.JSONDecodeError as e:
             log.warning("Prediction JSON parse failed (attempt %d): %s", attempt + 1, e)
             continue
-        except Exception as e:  # noqa: BLE001 - provider/rate-limit etc.
+        except Exception as e:  # noqa: BLE001
             log.error("Prediction call failed: %s", e)
             break
 
@@ -187,11 +212,12 @@ def predict_validated(
     result: RetrievalResult,
     precedent: dict | None = None,
     classifier: dict | None = None,
+    party_role: str | None = None,
 ) -> tuple[dict, dict]:
-    prediction = predict(reformulated_query, original_question, result)
+    prediction = predict(reformulated_query, original_question, result, party_role=party_role)
 
-    if prediction.get("likely_outcome") == "Uncertain" and prediction.get("confidence") == "low":
-        return prediction, validator_mod.public_view(validator_mod._pass(ok=True))
+    if prediction.get("reasoning") == _FALLBACK_REASONING:
+        return prediction, validator_mod.public_view(validator_mod._pass(ok=False, skipped="no_answer"))
 
     context = _format_context(result)
 
@@ -212,13 +238,17 @@ def predict_validated(
 
     if crit["verdict"] == "revise" and crit.get("feedback"):
         revised = predict(
-            reformulated_query, original_question, result, feedback=crit["feedback"]
+            reformulated_query,
+            original_question,
+            result,
+            feedback=crit["feedback"],
+            party_role=party_role,
         )
         if revised.get("reasoning") != _FALLBACK_REASONING:
             prediction = revised
-            validation["revised"] = True
             crit = _run_review(prediction)
-            validation["confidence_ceiling"] = crit.get("max_confidence")
+            validation = validator_mod.public_view(crit)
+            validation["revised"] = True
 
     ceiling = crit.get("max_confidence")
     if ceiling and prediction.get("confidence") in _VALID_CONFIDENCE:

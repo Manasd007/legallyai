@@ -105,7 +105,10 @@ def build_pipeline_worker(
     llm = GroqLLMService(
         api_key=s.groq_api_key,
         settings=GroqLLMService.Settings(
-            model=s.groq_model, temperature=s.llm_temperature, max_completion_tokens=260
+            model=s.groq_model,
+            temperature=s.llm_temperature,
+            max_completion_tokens=600 if s.groq_reasoning_effort else 260,
+            extra={"reasoning_effort": s.groq_reasoning_effort} if s.groq_reasoning_effort else {},
         ),
     )
 

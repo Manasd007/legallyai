@@ -1,13 +1,6 @@
-"""Text-level agent harness for evals.
-
-Runs the SAME system prompt, tool schema and legal_search client as the voice
-pipeline, but over plain text turns via Groq's OpenAI-compatible API — no audio,
-no Pipecat. This is what lets grounding/refusal/context evals (context doc §6)
-run in CI without microphones: the voice layer changes how turns arrive, not
-what the LLM is allowed to say.
-"""
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 
@@ -44,14 +37,26 @@ TOOLS = [
 
 
 class AgentHarness:
-    """One simulated conversation: turn-in, spoken-style answer out."""
-
     def __init__(self) -> None:
         self.state = DialogState(session_id="eval")
         self.messages: list[dict] = [{"role": "system", "content": SYSTEM_PROMPT}]
         self.tool_queries: list[str] = []
-        self.retrieved: list[dict] = []  # every case returned by any tool call
+        self.retrieved: list[dict] = []
         self.last_weak: bool = False
+
+    async def _post(self, client: httpx.AsyncClient, payload: dict, attempts: int = 4) -> httpx.Response:
+        key = get_settings().groq_api_key
+        for attempt in range(attempts):
+            resp = await client.post(GROQ_CHAT_URL, headers={"Authorization": f"Bearer {key}"}, json=payload)
+            if resp.status_code != 429 or attempt == attempts - 1:
+                resp.raise_for_status()
+                return resp
+            try:
+                wait = float(resp.headers.get("retry-after", "0"))
+            except ValueError:
+                wait = 0.0
+            await asyncio.sleep(min(max(wait, 5.0 * (attempt + 1)), 60.0))
+        raise RuntimeError("unreachable")
 
     async def turn(self, user_text: str, max_tool_rounds: int = 2) -> str:
         s = get_settings()
@@ -62,18 +67,13 @@ class AgentHarness:
 
         async with httpx.AsyncClient(timeout=30.0) as client:
             for _ in range(max_tool_rounds + 1):
-                resp = await client.post(
-                    GROQ_CHAT_URL,
-                    headers={"Authorization": f"Bearer {s.groq_api_key}"},
-                    json={
-                        "model": s.groq_model,
-                        "messages": trim_history(self.messages),
-                        "tools": TOOLS,
-                        "temperature": 0.2,
-                        "max_tokens": 300,
-                    },
-                )
-                resp.raise_for_status()
+                resp = await self._post(client, {
+                    "model": s.groq_model,
+                    "messages": trim_history(self.messages),
+                    "tools": TOOLS,
+                    "temperature": 0.2,
+                    "max_tokens": 300,
+                })
                 msg = resp.json()["choices"][0]["message"]
 
                 if not msg.get("tool_calls"):

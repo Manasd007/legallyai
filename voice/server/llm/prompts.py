@@ -107,17 +107,12 @@ CONVERSATION
 """
 
 
-
 def pick_ack(lang_code: str | None = None) -> str:
     return random.choice(profile_for(lang_code).acks)
 
 
-def recovery_line(kind: str, lang_code: str | None = None) -> str:
-    return profile_for(lang_code).recovery[kind]
-
-
 LEGAL_SEARCH_DESCRIPTION = (
-    "Search 1,991 Indian Supreme Court judgments for passages relevant to a "
+    "Search 2,000 Indian Supreme Court judgments for passages relevant to a "
     "legal question. Call this before making any legal claim. The query should "
     "be a self-contained English description of the legal issue, including any "
     "act names and section numbers (e.g. 'landlord refusing to return security "
@@ -130,14 +125,14 @@ voice channel this is written to be READ, and it is what the caller keeps. It
 should be worth keeping.
 
 FORMAT — markdown, in this order, using these exact headings:
-**Your situation**    two lines, in their own words, with the facts that matter
+**Facts**             two lines, in their own words, with the facts that matter
                       legally (dates, amounts, notice, documents) pulled out
-**Where you stand**   what the law and the retrieved judgments actually mean for
+**Analysis**          what the law and the retrieved judgments actually mean for
                       them — the substance of the call
-**What helps / what hurts**  two short bullet lists, honest about both
-**Next steps**        concrete and ordered — what to do first, and by when if a
-                      limitation period applies
-**Remember**          one line: this is legal information, not legal advice
+**Strengths and risks**  two short bullet lists, honest about both
+**Recommended next steps**  concrete and ordered — what to do first, and by
+                      when if a limitation period applies
+**Note**              one line: legal research, not legal advice
 
 WRITE SPECIFICALLY. The test for every sentence: could you have written it
 without reading a single judgment? "Contact HR", "approach the Labour Court",

@@ -14,8 +14,12 @@ pymupdf>=1.24             # PDF text extraction + render pages to images for OCR
 pypdf>=4.0
 python-docx>=1.1          # .docx extraction
 
-# OCR backend (optional): only needed when OCR_BACKEND=google_vision. The default
-# "vision_llm" backend uses litellm (already above) and needs nothing here.
+# OCR: local PaddleOCR PP-OCRv5 models on ONNX Runtime (CPU, Apache-2.0). Reads
+# Hindi + English with per-line boxes and confidence. Models (~20 MB) download on
+# first use; the Dockerfile pre-downloads them at build time.
+rapidocr>=3.10,<4
+onnxruntime>=1.20
+# Optional: only needed when OCR_BACKEND=google_vision.
 google-cloud-vision>=3.7  # Google Cloud Vision DOCUMENT_TEXT_DETECTION
 
 # Embeddings (InLegalBERT) — CPU inference at runtime

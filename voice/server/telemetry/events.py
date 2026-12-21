@@ -9,7 +9,6 @@ log = logging.getLogger("legallyai.voice.events")
 
 
 class EventBus:
-
     def __init__(self) -> None:
         self._queues: dict[str, list[asyncio.Queue]] = {}
 

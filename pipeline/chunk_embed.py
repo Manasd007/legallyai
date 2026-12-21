@@ -1,21 +1,7 @@
-"""Phase 0 — role-aware chunk + embed + build FAISS index (brief §5).
-
-Reads raw judgments from data/raw/, segments each into rhetorical roles
-(Facts, Issues, Arguments, Ratio/Holding, ...), embeds chunks with InLegalBERT
-(SAME model + mean-pool + L2-norm as backend/embeddings.py), and writes:
-  * data/index/corpus.faiss        (IndexFlatIP over normalized vectors == cosine)
-  * data/index/corpus_meta.parquet (parallel metadata, row order == faiss ids)
-
-Run OFFLINE on free Kaggle/Colab GPU. The backend only reads the artifacts.
-
-Why role-aware chunking: the Ratio/Holding segments carry the decided outcome
-and reasoning; retrieval.py up-weights them. Don't chunk blindly by tokens.
-"""
 from __future__ import annotations
 
 import os
 
-# Permit PyTorch + FAISS dual OpenMP runtimes (Windows "OMP: Error #15").
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 
 import argparse
@@ -32,8 +18,6 @@ INDEX_DIR = ROOT / "data" / "index"
 EMBEDDING_MODEL = "law-ai/InLegalBERT"
 EMBEDDING_DIM = 768
 
-# Heuristic rhetorical-role markers for Indian judgments. Replace with a trained
-# rhetorical-role classifier later for better segmentation.
 ROLE_MARKERS = {
     "Facts": [r"\bfacts?\b", r"\bbrief facts\b", r"\bfactual matrix\b"],
     "Issues": [r"\bissues?\b", r"\bquestions? of law\b", r"\bpoints? for determination\b"],
@@ -80,15 +64,12 @@ def _label_role(text: str) -> str:
 
 
 def _split_long(text: str, max_chars: int) -> list[str]:
-    """Hard-split an over-long block into <=max_chars pieces, preferring a
-    sentence/word boundary. Needed because many SC PDFs extract with NO blank
-    lines, so paragraph splitting alone leaves one giant chunk per judgment."""
     pieces: list[str] = []
     while len(text) > max_chars:
         window = text[:max_chars]
         cut = max(window.rfind(". "), window.rfind("\n"), window.rfind(" "))
         if cut <= 0:
-            cut = max_chars  # no boundary found; cut hard
+            cut = max_chars
         pieces.append(text[: cut + 1].strip())
         text = text[cut + 1 :].strip()
     if text:
@@ -97,11 +78,6 @@ def _split_long(text: str, max_chars: int) -> list[str]:
 
 
 def _chunk(full_text: str, max_chars: int = 1500) -> list[tuple[str, str]]:
-    """Split into size-bounded chunks, tag each with a rhetorical role.
-
-    First split on blank-line paragraphs; then hard-split any paragraph longer
-    than max_chars so we never embed a whole judgment as a single chunk (which
-    would truncate to the first ~512 tokens and lose the rest)."""
     raw_paras = [p.strip() for p in re.split(r"\n\s*\n", full_text) if p.strip()]
     paras: list[str] = []
     for p in raw_paras:
@@ -168,7 +144,7 @@ def main() -> None:
     embeddings = _embed(texts, tok, model, torch, device)
 
     args.out.mkdir(parents=True, exist_ok=True)
-    index = faiss.IndexFlatIP(EMBEDDING_DIM)  # inner product on normalized == cosine
+    index = faiss.IndexFlatIP(EMBEDDING_DIM)
     index.add(embeddings)
     faiss.write_index(index, str(args.out / "corpus.faiss"))
     pd.DataFrame(rows).to_parquet(args.out / "corpus_meta.parquet", index=False)

@@ -1,14 +1,14 @@
 from __future__ import annotations
 
 import logging
-from functools import lru_cache
 
 from config import get_settings
+from model_loading import load_once
 
 log = logging.getLogger("legally.rerank")
 
 
-@lru_cache(maxsize=1)
+@load_once
 def _load():
     s = get_settings()
     if not s.rerank_enabled:
@@ -23,7 +23,7 @@ def _load():
         model.eval()
         log.info("Loaded cross-encoder reranker from %s", source)
         return tok, model, torch
-    except Exception as e:  # noqa: BLE001 - rerank is best-effort
+    except Exception as e:  # noqa: BLE001
         log.error("Failed to load reranker (%s); keeping hybrid order.", e)
         return None
 

@@ -9,57 +9,124 @@ import {
   useMotionValueEvent,
 } from "framer-motion";
 import { ScalesIcon, ChatIcon, BookIcon, DocIcon } from "@/components/ui";
-import { EASE, GoldLine, Reveal } from "@/components/motion";
+import { EASE, GlidePill } from "@/components/motion";
 
-type Frame = {
-  id: string;
-  nav: string;
-  icon: typeof ScalesIcon;
-  title: string;
-  body: string;
-  render: () => JSX.Element;
-};
+function Label({ children }: { children: React.ReactNode }) {
+  return <p className="text-xs font-medium text-ink/45">{children}</p>;
+}
 
+function CheckedChip() {
+  return (
+    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-800 dark:text-emerald-300">
+      <svg viewBox="0 0 16 16" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+        <path d="M3.5 8.5l3 3 6-7" />
+      </svg>
+      Verified against sources
+    </span>
+  );
+}
+
+function WindowChrome({ path, children }: { path: string; children: React.ReactNode }) {
+  return (
+    <div className="overflow-hidden rounded-t-lg border border-b-0 border-ink/10 bg-parchment text-ink shadow-brutal-lg">
+      <div className="flex items-center gap-2 border-b border-ink/10 bg-surface px-4 py-2.5">
+        <span className="h-2.5 w-2.5 rounded-full bg-ink/10" />
+        <span className="h-2.5 w-2.5 rounded-full bg-ink/10" />
+        <span className="h-2.5 w-2.5 rounded-full bg-ink/10" />
+        <span className="ml-3 text-[11px] text-ink/40">{path}</span>
+      </div>
+      {children}
+    </div>
+  );
+}
+
+export function StandingPreview() {
+  return (
+    <WindowChrome path="legally.ai / workspace / assess">
+      <div className="grid md:grid-cols-[190px_1fr]">
+        <div className="hidden flex-col gap-1 border-r border-ink/10 bg-surface/60 p-3 text-[13px] md:flex">
+          {[
+            ["Case Assessment", ScalesIcon, true],
+            ["Legal Research", ChatIcon, false],
+            ["Statute Finder", BookIcon, false],
+          ].map(([label, Icon, on]) => {
+            const I = Icon as typeof ScalesIcon;
+            return (
+              <div
+                key={label as string}
+                className={`flex items-center gap-2.5 rounded-md px-2.5 py-2 ${on ? "bg-ink/[0.06] text-ink" : "text-ink/50"}`}
+              >
+                <I className="h-4 w-4" />
+                {label as string}
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="space-y-6 p-6 sm:p-8">
+          <div>
+            <Label>Facts</Label>
+            <p className="mt-1.5 font-serif text-[17px] italic leading-relaxed text-ink/75">
+              “My employer terminated me without notice or an inquiry after twelve years of service.”
+            </p>
+          </div>
+
+          <div>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <Label>Outlook</Label>
+                <h3 className="mt-2 font-serif text-2xl font-normal leading-snug text-ink sm:text-[1.75rem]">
+                  Precedent favours your position.
+                </h3>
+              </div>
+              <span className="rounded-full border border-emerald-600/25 px-3 py-1 text-[11px] font-medium text-emerald-800 dark:text-emerald-300">
+                Favourable
+              </span>
+            </div>
+            <p className="mt-2 text-sm text-ink/60">6 of 9 comparable judgments were decided in favour of the employee.</p>
+            <div className="mt-4 flex h-2 overflow-hidden rounded-full bg-ink/10">
+              <div className="bg-emerald-600/80" style={{ width: "66.6%" }} />
+              <div className="bg-gold-400" style={{ width: "11.1%" }} />
+              <div className="bg-red-500/70" style={{ width: "22.3%" }} />
+            </div>
+          </div>
+
+          <div className="grid gap-3 border-t border-ink/10 pt-5 text-sm sm:grid-cols-2">
+            <p className="text-ink/65"><span className="font-medium text-emerald-800 dark:text-emerald-300">Strength:</span> no inquiry was held before dismissal</p>
+            <p className="text-ink/65"><span className="font-medium text-ink">Fact-dependent:</span> status as a workman</p>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-1">
+            <CheckedChip />
+            <span className="text-[11px] text-ink/40">Illustrative example</span>
+          </div>
+        </div>
+      </div>
+    </WindowChrome>
+  );
+}
 
 function AssessScreen() {
   return (
     <div className="space-y-5">
-      <div className="border-l-4 border-gold-500 pl-4">
-        <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-ink/45">Your situation</p>
-        <p className="mt-1.5 text-sm leading-relaxed text-ink/75">
-          “My employer terminated me without notice or inquiry after 12 years of service.”
+      <div>
+        <Label>Facts</Label>
+        <p className="mt-1.5 font-serif italic leading-relaxed text-ink/75">
+          “My landlord has kept my deposit for four months after I moved out.”
         </p>
       </div>
       <div>
-        <div className="flex items-end justify-between gap-4">
-          <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-ink/45">
-            Success estimate
-          </span>
-          <span className="font-serif text-3xl font-semibold tabular-nums leading-none text-ink">
-            75<span className="ml-0.5 text-lg text-ink/40">%</span>
-          </span>
-        </div>
-        <div className="mt-3 h-2 overflow-hidden rounded-full bg-ink/10">
-          <motion.div
-            className="h-full rounded-full bg-gold-500"
-            initial={{ width: 0 }}
-            animate={{ width: "75%" }}
-            transition={{ duration: 0.9, ease: EASE }}
-          />
+        <Label>Outlook</Label>
+        <p className="mt-2 font-serif text-xl text-ink">Precedent is divided.</p>
+        <p className="mt-1 text-sm text-ink/60">4 of 7 comparable judgments were decided in favour of the tenant.</p>
+        <div className="mt-3 flex h-2 overflow-hidden rounded-full bg-ink/10">
+          <div className="bg-emerald-600/80" style={{ width: "57%" }} />
+          <div className="bg-red-500/70" style={{ width: "43%" }} />
         </div>
       </div>
-      <div className="space-y-2.5 border-t-2 border-ink/15 pt-4">
-        <div className="flex gap-2.5 text-sm">
-          <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-gold-500" />
-          <span className="text-ink/65"><span className="font-medium text-ink/85">Helps you:</span> 12 years of service</span>
-        </div>
-        <div className="flex gap-2.5 text-sm">
-          <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-ink/25" />
-          <span className="text-ink/60"><span className="font-medium text-ink/75">Depends on:</span> how you were dismissed</span>
-        </div>
-      </div>
-      <div className="rounded border-2 border-ink bg-surface/60 px-4 py-3 text-xs leading-relaxed text-ink/55">
-        Based on <span className="font-medium text-ink/80">4 similar Supreme Court cases</span>, 3 of 4 decided in the claimant&apos;s favour.
+      <div className="space-y-2 border-t border-ink/10 pt-4 text-sm">
+        <p className="text-ink/65"><span className="font-medium text-emerald-800 dark:text-emerald-300">Strength:</span> the lease specifies a return date</p>
+        <p className="text-ink/65"><span className="font-medium text-red-700 dark:text-red-400">Risk:</span> unpaid final utility bills</p>
       </div>
     </div>
   );
@@ -68,26 +135,24 @@ function AssessScreen() {
 function AskScreen() {
   return (
     <div className="space-y-4">
-      <div className="ml-auto max-w-[80%] rounded border-2 border-ink bg-navy-900 px-4 py-2.5 text-sm text-cream shadow-brutal-sm">
-        Is a dismissal without inquiry valid for a workman?
+      <div className="ml-auto max-w-[80%] rounded-lg bg-ink/[0.06] px-4 py-2.5 text-sm text-ink">
+        Can a workman be dismissed without an inquiry?
       </div>
-      <div className="max-w-[88%] space-y-3">
+      <div className="max-w-[92%] space-y-3">
         <p className="text-sm leading-relaxed text-ink/80">
-          Generally no. For a workman, dismissal without a fair domestic inquiry is procedurally
-          defective, and courts look closely at whether natural justice was followed.
+          Generally not. Dismissing a workman without a fair inquiry is usually treated as a breach
+          of natural justice, and the courts examine closely whether one was held.
         </p>
-        <div className="space-y-2">
+        <CheckedChip />
+        <div className="divide-y divide-ink/[0.07] border-y border-ink/[0.07]">
           {[
-            ["Workmen of M/s Firestone v. Mgmt.", "1973 INSC 4"],
-            ["Delhi Transport Corp. v. DTC Mazdoor", "1990 INSC 285"],
+            ["Raj Kumar v. Director of Education", "[2016] 1 S.C.R. 697"],
+            ["Kailash Singh v. Managing Committee, Mayo College", "[2018] 10 S.C.R. 881"],
           ].map(([name, cite]) => (
-            <div key={cite} className="flex items-center gap-2.5 rounded border-2 border-ink/20 bg-surface/60 px-3 py-2">
-              <span className="grid h-6 w-6 shrink-0 place-items-center rounded border-2 border-ink bg-navy-900 text-gold-400">
-                <BookIcon className="h-3.5 w-3.5" />
-              </span>
+            <div key={cite} className="py-2">
               <span className="min-w-0">
-                <span className="block truncate text-xs font-semibold text-ink">{name}</span>
-                <span className="block text-[11px] text-ink/50">{cite} · verified</span>
+                <span className="block truncate text-xs font-medium text-ink">{name}</span>
+                <span className="block text-[11px] text-ink/45">{cite}</span>
               </span>
             </div>
           ))}
@@ -100,18 +165,16 @@ function AskScreen() {
 function FindScreen() {
   return (
     <div className="space-y-3">
-      <div className="font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-ink/45">Acts &amp; sections that govern this</div>
+      <Label>Governing provisions</Label>
       {[
-        ["Industrial Disputes Act, 1947", "S. 25F: Conditions precedent to retrenchment", "6 cases interpret this"],
-        ["Industrial Disputes Act, 1947", "S. 11A: Powers of the Tribunal on dismissal", "4 cases interpret this"],
-        ["Constitution of India", "Art. 14: Equality & fairness in State action", "9 cases interpret this"],
+        ["Industrial Disputes Act, 1947", "S. 25F: Conditions before retrenchment", "6 judgments apply this"],
+        ["Industrial Disputes Act, 1947", "S. 11A: Tribunal's powers on dismissal", "4 judgments apply this"],
+        ["Constitution of India", "Art. 14: Equality before the law", "9 judgments apply this"],
       ].map(([act, sec, cases], i) => (
-        <div key={i} className="rounded border-2 border-ink/20 bg-surface/60 p-3.5">
-          <div className="text-xs font-semibold text-ink">{act}</div>
-          <div className="mt-1 text-sm text-ink/70">{sec}</div>
-          <div className="mt-2 inline-flex items-center gap-1.5 text-[11px] font-medium text-gold-700">
-            <span className="h-1 w-1 rounded-full bg-gold-500" /> {cases}
-          </div>
+        <div key={i} className="border-t border-ink/[0.07] pt-3">
+          <div className="text-xs font-medium text-ink/55">{act}</div>
+          <div className="mt-1 font-serif text-[17px] text-ink">{sec}</div>
+          <div className="mt-1.5 text-[11px] text-ink/45">{cases}</div>
         </div>
       ))}
     </div>
@@ -121,32 +184,30 @@ function FindScreen() {
 function DocScreen() {
   return (
     <div className="space-y-4">
-      <div className="flex items-center gap-2.5 rounded border-2 border-ink/20 bg-surface/60 px-3.5 py-2.5">
-        <span className="grid h-8 w-8 place-items-center rounded border-2 border-ink bg-navy-900 text-gold-400">
-          <DocIcon className="h-4 w-4" />
-        </span>
+      <div className="flex items-center gap-3 rounded-md border border-ink/[0.07] bg-surface px-3.5 py-2.5">
+        <DocIcon className="h-5 w-5 text-ink/50" />
         <span className="min-w-0">
-          <span className="block text-sm font-semibold text-ink">Termination_Letter.pdf</span>
-          <span className="block text-[11px] text-ink/50">4 pages · analysed in seconds</span>
+          <span className="block text-sm font-medium text-ink">Termination_Letter.pdf</span>
+          <span className="block text-[11px] text-ink/45">4 pages, processed</span>
         </span>
       </div>
       <div>
-        <div className="font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-ink/45">List of dates</div>
-        <div className="mt-2 space-y-2">
+        <Label>Chronology</Label>
+        <div className="mt-2 divide-y divide-ink/[0.07]">
           {[
-            ["12 Jan 2012", "Joined as permanent workman"],
-            ["03 Mar 2024", "Terminated: no notice, no inquiry"],
+            ["12 Jan 2012", "Joined as a permanent workman"],
+            ["03 Mar 2024", "Terminated with no notice and no inquiry"],
           ].map(([d, e]) => (
-            <div key={d} className="flex gap-3 text-sm">
-              <span className="w-24 shrink-0 font-mono text-[11px] text-ink/55">{d}</span>
+            <div key={d} className="flex gap-4 py-2 text-sm">
+              <span className="w-24 shrink-0 tabular-nums text-ink/50">{d}</span>
               <span className="text-ink/75">{e}</span>
             </div>
           ))}
         </div>
       </div>
-      <div className="flex flex-wrap gap-1.5 border-t-2 border-ink/15 pt-3">
-        {["Wrongful termination", "No inquiry", "Workman", "12 yrs service"].map((t) => (
-          <span key={t} className="rounded border-2 border-ink/20 bg-surface/60 px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.06em] text-ink/60">
+      <div className="flex flex-wrap gap-1.5 border-t border-ink/10 pt-3">
+        {["Wrongful termination", "No inquiry", "Workman", "12 years' service"].map((t) => (
+          <span key={t} className="rounded-full border border-ink/[0.07] px-2.5 py-0.5 text-[11px] text-ink/60">
             {t}
           </span>
         ))}
@@ -155,231 +216,154 @@ function DocScreen() {
   );
 }
 
+type Frame = {
+  id: string;
+  nav: string;
+  icon: typeof ScalesIcon;
+  title: string;
+  body: string;
+  render: () => React.JSX.Element;
+};
+
 const FRAMES: Frame[] = [
   {
     id: "assess",
-    nav: "Assess a case",
+    nav: "Case Assessment",
     icon: ScalesIcon,
-    title: "See where your case stands.",
-    body: "Describe your situation and get an honest success estimate, weighed against how real Supreme Court cases were decided.",
+    title: "Assess the outlook.",
+    body: "Benchmark the facts against comparable Supreme Court judgments, with the strengths and risks they turned on.",
     render: AssessScreen,
   },
   {
     id: "ask",
-    nav: "Ask a question",
+    nav: "Legal Research",
     icon: ChatIcon,
-    title: "Ask the law, get cited answers.",
-    body: "Every reply links to the actual judgments behind it. No fabricated cases, so you can always check the source.",
+    title: "Research with citations.",
+    body: "Every answer cites the judgments it relies on and carries its verification status.",
     render: AskScreen,
   },
   {
     id: "find",
-    nav: "Find the law",
+    nav: "Statute Finder",
     icon: BookIcon,
-    title: "Pinpoint the governing law.",
-    body: "Jump straight to the Acts and sections that apply, each linked to the cases that interpret them.",
+    title: "Identify the governing law.",
+    body: "Surface the Acts and sections that apply, each linked to the judgments that interpret them.",
     render: FindScreen,
   },
   {
     id: "docs",
-    nav: "Read a document",
+    nav: "Document Review",
     icon: DocIcon,
-    title: "Drop a document, get the gist.",
-    body: "Attach a letter, notice, or order right inside Assess a case, and Legally AI pulls out the dates, parties, and issues that matter.",
+    title: "Review documents in seconds.",
+    body: "Upload a notice, order or contract, including scanned Hindi pages, to extract the chronology, parties and issues.",
     render: DocScreen,
   },
 ];
 
+function Window({ active }: { active: number }) {
+  const reduce = useReducedMotion();
+  const Screen = FRAMES[active].render;
+  return (
+    <div className="overflow-hidden rounded-lg border border-ink/[0.07] bg-parchment shadow-brutal-lg">
+      <div className="flex items-center gap-2 border-b border-ink/10 bg-surface px-4 py-2.5">
+        <span className="h-2.5 w-2.5 rounded-full bg-ink/10" />
+        <span className="h-2.5 w-2.5 rounded-full bg-ink/10" />
+        <span className="h-2.5 w-2.5 rounded-full bg-ink/10" />
+        <span className="ml-3 text-[11px] text-ink/40">legally.ai / workspace</span>
+      </div>
+      <div className="min-h-[360px] p-6 sm:p-7">
+        <AnimatePresence mode="wait">
+          <motion.div
+            key={FRAMES[active].id}
+            initial={reduce ? false : { opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={reduce ? undefined : { opacity: 0, y: -10 }}
+            transition={{ duration: 0.35, ease: EASE }}
+          >
+            <h3 className="font-serif text-xl font-normal text-ink">{FRAMES[active].title}</h3>
+            <div className="mt-5">
+              <Screen />
+            </div>
+            <p className="mt-6 text-[11px] text-ink/40">Illustrative example</p>
+          </motion.div>
+        </AnimatePresence>
+      </div>
+    </div>
+  );
+}
 
 export function DashboardDemo() {
   const reduce = useReducedMotion();
   const ref = useRef<HTMLDivElement>(null);
   const [active, setActive] = useState(0);
 
-  const { scrollYProgress } = useScroll({
-    target: ref,
-    offset: ["start start", "end end"],
-  });
-
+  const { scrollYProgress } = useScroll({ target: ref, offset: ["start start", "end end"] });
   useMotionValueEvent(scrollYProgress, "change", (p) => {
-    const idx = Math.min(FRAMES.length - 1, Math.max(0, Math.floor(p * FRAMES.length)));
-    setActive(idx);
+    setActive(Math.min(FRAMES.length - 1, Math.max(0, Math.floor(p * FRAMES.length))));
   });
 
-  const Screen = FRAMES[active].render;
+  const intro = (
+    <>
+      <h2 className="font-serif text-4xl font-light leading-[1.1] tracking-[-0.02em] text-ink sm:text-5xl">
+        A single workspace for the entire matter.
+      </h2>
+    </>
+  );
 
   return (
-    <div id="demo">
-      <section className="bg-navy-950 py-16 text-cream lg:hidden">
-        <div className="container-page">
-          <span className="eyebrow text-gold-400">
-            <GoldLine className="h-px w-6 bg-gold-400" />A quick tour
-          </span>
-          <h2 className="mt-4 font-serif text-3xl font-semibold tracking-tight">
-            One workspace, the whole matter.
-          </h2>
-          <p className="mt-4 max-w-md text-cream/65">
-            Describe your situation once. It follows you across every tool.
-          </p>
-        </div>
-
-        <div className="container-page mt-10 space-y-14">
-          {FRAMES.map((f) => {
-            const Icon = f.icon;
-            const FrameScreen = f.render;
-            return (
-              <Reveal key={f.id} className="space-y-4">
-                <div className="flex items-center gap-3">
-                  <Icon className="h-6 w-6 shrink-0 text-gold-500" />
-                  <div className="text-sm font-semibold text-cream">{f.nav}</div>
-                </div>
-                <p className="text-sm leading-relaxed text-cream/65">{f.body}</p>
-
-                <div className="relative">
-                  <div
-                    aria-hidden
-                    className="absolute -inset-4 -z-10 rounded-3xl bg-[radial-gradient(ellipse_at_50%_0%,rgba(var(--c-gold-500),0.16),transparent_65%)]"
-                  />
-                  <div className="overflow-hidden rounded border-2 border-ink bg-parchment text-ink shadow-brutal-lg">
-                    <div className="flex items-center gap-2 border-b-2 border-ink/15 bg-surface/70 px-4 py-2.5">
-                      <span className="h-2.5 w-2.5 rounded-full bg-ink/15" />
-                      <span className="h-2.5 w-2.5 rounded-full bg-ink/15" />
-                      <span className="h-2.5 w-2.5 rounded-full bg-ink/15" />
-                      <span className="ml-3 font-mono text-[10px] uppercase tracking-[0.18em] text-ink/35">
-                        legally.ai / workspace
-                      </span>
-                    </div>
-                    <div className="p-5">
-                      <h3 className="font-serif text-lg font-semibold text-ink">{f.title}</h3>
-                      <div className="mt-4">
-                        <FrameScreen />
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </Reveal>
-            );
-          })}
+    <div id="demo" className="mt-28">
+      <section className="container-page py-12 lg:hidden">
+        {intro}
+        <div className="mt-10 space-y-14">
+          {FRAMES.map((f, i) => (
+            <div key={f.id} className="space-y-4">
+              <div className="font-serif text-xl text-ink">{f.nav}</div>
+              <p className="text-sm leading-relaxed text-ink/60">{f.body}</p>
+              <Window active={i} />
+            </div>
+          ))}
         </div>
       </section>
 
       <section
         ref={ref}
-        className="relative hidden bg-navy-950 text-cream lg:block"
-        style={{ height: reduce ? "auto" : `${FRAMES.length * 100}vh` }}
+        className="relative hidden lg:block"
+        style={{ height: reduce ? "auto" : `${FRAMES.length * 90}vh` }}
       >
         <div className={reduce ? "py-20" : "sticky top-0 flex min-h-screen items-center py-20"}>
-        <div className="container-page grid w-full items-center gap-12 lg:grid-cols-[0.9fr_1.1fr] lg:gap-16">
-          <div>
-            <span className="eyebrow text-gold-400">
-              <GoldLine className="h-px w-6 bg-gold-400" />A quick tour
-            </span>
-            <h2 className="mt-4 font-serif text-3xl font-semibold tracking-tight sm:text-4xl">
-              One workspace, the whole matter.
-            </h2>
-            <p className="mt-4 max-w-md text-cream/65">
-              Describe your situation once. It follows you across every tool. Scroll to walk through
-              the dashboard.
-            </p>
-
-            <div className="mt-9 space-y-1.5">
-              {FRAMES.map((f, i) => {
-                const Icon = f.icon;
-                const on = i === active;
-                return (
-                  <div
-                    key={f.id}
-                    className={`flex gap-3.5 rounded border-2 px-4 py-3.5 transition-colors duration-300 ${
-                      on ? "border-gold-500/60 bg-white/[0.06]" : "border-transparent"
-                    }`}
-                  >
-                    <span
-                      className={`mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded border-2 border-ink/40 transition-colors duration-300 ${
-                        on ? "bg-gold-500 text-navy-950" : "bg-white/10 text-cream/60"
-                      }`}
-                    >
-                      <Icon className="h-5 w-5" />
-                    </span>
-                    <div className="min-w-0">
-                      <div className={`text-sm font-semibold ${on ? "text-cream" : "text-cream/70"}`}>
+          <div className="container-page grid w-full items-center gap-16 lg:grid-cols-[0.85fr_1.15fr]">
+            <div>
+              {intro}
+              <div className="mt-10 space-y-1">
+                {FRAMES.map((f, i) => {
+                  const on = i === active;
+                  return (
+                    <div key={f.id} className="relative rounded-lg px-5 py-4">
+                      {on && <GlidePill id="tour-rail" className="rounded-lg bg-ink/[0.04]" />}
+                      <div className={`relative font-serif text-xl transition-colors duration-300 ${on ? "text-ink" : "text-ink/35"}`}>
                         {f.nav}
                       </div>
-                      <AnimatePresence initial={false} mode="wait">
+                      <AnimatePresence initial={false}>
                         {on && (
                           <motion.p
-                            key={f.id}
                             initial={reduce ? false : { opacity: 0, height: 0 }}
                             animate={{ opacity: 1, height: "auto" }}
                             exit={reduce ? undefined : { opacity: 0, height: 0 }}
                             transition={{ duration: 0.35, ease: EASE }}
-                            className="overflow-hidden text-sm leading-relaxed text-cream/60"
+                            className="relative overflow-hidden text-sm leading-relaxed text-ink/60"
                           >
-                            <span className="block pt-1">{f.body}</span>
+                            <span className="block max-w-md pt-2">{f.body}</span>
                           </motion.p>
                         )}
                       </AnimatePresence>
                     </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="relative">
-            <div
-              aria-hidden
-              className="absolute -inset-6 -z-10 rounded-3xl bg-[radial-gradient(ellipse_at_50%_0%,rgba(var(--c-gold-500),0.18),transparent_65%)]"
-            />
-            <div className="overflow-hidden rounded border-2 border-ink bg-parchment text-ink shadow-brutal-lg">
-              <div className="flex items-center gap-2 border-b-2 border-ink/15 bg-surface/70 px-4 py-2.5">
-                <span className="h-2.5 w-2.5 rounded-full bg-ink/15" />
-                <span className="h-2.5 w-2.5 rounded-full bg-ink/15" />
-                <span className="h-2.5 w-2.5 rounded-full bg-ink/15" />
-                <span className="ml-3 font-mono text-[10px] uppercase tracking-[0.18em] text-ink/35">
-                  legally.ai / workspace
-                </span>
-              </div>
-
-              <div className="grid sm:grid-cols-[150px_1fr]">
-                <div className="hidden flex-col gap-1 border-r-2 border-ink/15 bg-surface/40 p-3 sm:flex">
-                  {FRAMES.slice(0, 3).map((f, i) => {
-                    const Icon = f.icon;
-                    const on = i === (active === 3 ? 0 : active);
-                    return (
-                      <div
-                        key={f.id}
-                        className={`flex items-center gap-2 rounded border-2 px-2.5 py-2 font-mono text-[10px] font-semibold uppercase tracking-[0.06em] transition-colors duration-300 ${
-                          on ? "border-ink bg-navy-900 text-cream" : "border-transparent text-ink/55"
-                        }`}
-                      >
-                        <Icon className={`h-4 w-4 shrink-0 ${on ? "text-gold-400" : "text-ink/45"}`} />
-                        <span className="truncate">{f.nav}</span>
-                      </div>
-                    );
-                  })}
-                </div>
-
-                <div className="min-h-[340px] p-5 sm:p-6">
-                  <AnimatePresence mode="wait">
-                    <motion.div
-                      key={FRAMES[active].id}
-                      initial={reduce ? false : { opacity: 0, y: 14 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={reduce ? undefined : { opacity: 0, y: -14 }}
-                      transition={{ duration: 0.4, ease: EASE }}
-                    >
-                      <h3 className="font-serif text-lg font-semibold text-ink">{FRAMES[active].title}</h3>
-                      <div className="mt-4">
-                        <Screen />
-                      </div>
-                    </motion.div>
-                  </AnimatePresence>
-                </div>
+                  );
+                })}
               </div>
             </div>
+            <Window active={active} />
           </div>
         </div>
-      </div>
       </section>
     </div>
   );

@@ -1,17 +1,3 @@
-"""Tiny parallel-orchestration helper — a lightweight alternative to a full
-agent framework (CrewAI etc.) for a pipeline this size.
-
-`run_parallel({"name": callable, ...})` runs the callables on a thread pool and
-returns `{"name": result}`. Threads inherit the caller's context (so the
-request id keeps showing in their logs), each task is individually timed, and
-fan-out / fan-in is logged so you can see the concurrency in the server log. If
-any task raises, the others are awaited and the first error is re-raised
-unchanged (same type/behaviour as calling it inline).
-
-Threads — not asyncio — because the two things we overlap are a network-bound
-LLM/HTTP call (releases the GIL while waiting) and CPU-bound torch inference;
-both make progress on separate threads without rewriting the sync call sites.
-"""
 from __future__ import annotations
 
 import concurrent.futures as cf
@@ -34,11 +20,6 @@ def _timed(name: str, fn: Callable[[], object]) -> object:
 def run_parallel(
     tasks: Dict[str, Callable[[], object]], *, max_workers: int | None = None
 ) -> Dict[str, object]:
-    """Run ``tasks`` concurrently and return their results by name.
-
-    Order of the returned dict matches ``tasks``. Re-raises the first task error
-    (after the others settle), preserving its original type.
-    """
     if not tasks:
         return {}
     if len(tasks) == 1:

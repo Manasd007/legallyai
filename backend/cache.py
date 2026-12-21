@@ -6,6 +6,7 @@ import time
 from config import get_settings
 
 _store: dict[str, tuple[float, dict]] = {}
+MAX_ENTRIES = 500
 
 
 def _key(reformulated_query: str) -> str:
@@ -23,8 +24,19 @@ def get(reformulated_query: str) -> dict | None:
     return value
 
 
+def _prune(now: float) -> None:
+    ttl = get_settings().cache_ttl_seconds
+    for k in [k for k, (ts, _) in _store.items() if now - ts > ttl]:
+        _store.pop(k, None)
+    while len(_store) >= MAX_ENTRIES:
+        _store.pop(next(iter(_store)))
+
+
 def set(reformulated_query: str, value: dict) -> None:
-    _store[_key(reformulated_query)] = (time.time(), value)
+    now = time.time()
+    _prune(now)
+    _store.pop(_key(reformulated_query), None)
+    _store[_key(reformulated_query)] = (now, value)
 
 
 def clear() -> None:

@@ -1,19 +1,22 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Mic } from "lucide-react";
-import { ArrowIcon, ScalesIcon, DocIcon } from "@/components/ui";
+import { ScalesIcon, DocIcon } from "@/components/ui";
 import { useSession } from "@/components/session";
 import { useVoiceSession, useVoiceEnabled, type CallResult } from "@/components/voice/useVoiceSession";
 import { VoiceBar } from "@/components/voice/VoiceBar";
 import { LiveTurns } from "@/components/voice/LiveTurns";
 import { VoiceSummary } from "@/components/VoiceSummary";
-import { FadeUp, MotionBar } from "@/components/motion";
+import { FadeUp, GlidePill, MaskReveal } from "@/components/motion";
+import { motion } from "framer-motion";
 import { CopyButton } from "@/components/CopyButton";
 import { CitedCase as CitedCaseCard, TrustBadge } from "@/components/CitedCase";
+import { CheckChip, FlaggedList, SourcesOnlyNotice, type CheckStatus } from "@/components/AnswerCheck";
 import { postJson, readJsonResponse, authHeaders } from "@/components/api";
 import { DocAnalysisView, type Analysis } from "@/components/DocAnalysis";
 import { TabIntro } from "@/components/tabs/TabIntro";
+import { AgentProgress, ResultSkeleton, STAGES } from "@/components/Progress";
 import type { StoredMessage } from "@/components/tabs/types";
 
 type Source = {
@@ -55,13 +58,39 @@ type Signals = {
   signals_used?: string[];
   note?: string | null;
 };
+type PartyRole = "filer" | "respondent" | "unknown";
+type Lean = "favourable" | "mixed" | "unfavourable" | "unclear";
+type Side = "favour" | "against" | "mixed";
+type StandingCase = {
+  case_name: string;
+  citation: string;
+  year?: number | null;
+  outcome: string;
+  bucket: string;
+  for_user: Side;
+  relevance: number | null;
+};
+type Standing = {
+  lean: Lean;
+  party_role: PartyRole;
+  assumed_role: boolean;
+  legacy?: boolean;
+  counts: { favour: number; against: number; mixed: number; analogues: number; pool_cases?: number };
+  cases: StandingCase[];
+  abstain_reasons: { code: string; text: string }[];
+  signals?: {
+    past_cases: "favour" | "against" | "split" | null;
+    trained_model: "favour" | "against" | null;
+    analysis: "favour" | "against" | null;
+  };
+  base_rate?: { n_cases: number; filer_won_share: number } | null;
+};
 type QueryResponse = {
   category: string;
   situation_summary?: string;
   likely_outcome?: string;
   confidence?: string;
-  win_probability?: number | null;
-  win_label?: number | null;
+  standing?: Standing;
   prediction_signals?: Signals;
   reasoning?: string;
   key_factors?: Factor[];
@@ -73,6 +102,11 @@ type QueryResponse = {
   out_of_scope?: boolean;
   web_sources?: { title: string; snippet: string; url: string }[];
   disclaimer?: string;
+  verification_status?: CheckStatus;
+  sources_only?: boolean;
+  sources?: ChatCited[];
+  notice?: string;
+  validation?: { flagged?: string[] };
 };
 
 const EXAMPLES = [
@@ -93,10 +127,19 @@ type ChatCited = {
 };
 
 type Item =
-  | { id: number; role: "user"; text: string; fileName?: string }
+  | { id: number; role: "user"; text: string; fileName?: string; control?: boolean }
   | { id: number; role: "assistant"; kind: "prediction"; data: QueryResponse }
   | { id: number; role: "assistant"; kind: "doc"; analysis: Analysis }
-  | { id: number; role: "assistant"; kind: "text"; content: string; cases?: ChatCited[]; weak?: boolean }
+  | {
+      id: number;
+      role: "assistant";
+      kind: "text";
+      content: string;
+      cases?: ChatCited[];
+      weak?: boolean;
+      status?: CheckStatus;
+      sourcesOnly?: boolean;
+    }
 
   | { id: number; role: "assistant"; kind: "voice"; content: string; citations: string[] }
   | { id: number; role: "assistant"; kind: "error"; content: string };
@@ -108,10 +151,14 @@ function isDocPayload(p: any): boolean {
   return !!p && typeof p.doc_id === "string" && (p.summary !== undefined || p.suggested_questions !== undefined);
 }
 
-function hydrate(messages: StoredMessage[], nextId: () => number): { items: Item[]; docId: string | null; predicted: boolean } {
+function hydrate(
+  messages: StoredMessage[],
+  nextId: () => number,
+): { items: Item[]; docId: string | null; predicted: boolean; role: PartyRole } {
   const items: Item[] = [];
   let docId: string | null = null;
   let predicted = false;
+  let role: PartyRole = "unknown";
   for (const m of messages) {
     if (m.role === "user") {
       items.push({ id: nextId(), role: "user", text: m.content });
@@ -121,6 +168,8 @@ function hydrate(messages: StoredMessage[], nextId: () => number): { items: Item
     if (p && typeof p.category === "string") {
       items.push({ id: nextId(), role: "assistant", kind: "prediction", data: p as QueryResponse });
       predicted = true;
+      const saved = (p as QueryResponse).standing;
+      if (saved && !saved.assumed_role) role = saved.party_role;
     } else if (isDocPayload(p)) {
       items.push({ id: nextId(), role: "assistant", kind: "doc", analysis: p as Analysis });
       docId = p.doc_id;
@@ -140,10 +189,12 @@ function hydrate(messages: StoredMessage[], nextId: () => number): { items: Item
         content: m.content,
         cases: p?.cited_cases,
         weak: p?.weak_retrieval,
+        status: p?.verification_status,
+        sourcesOnly: p?.sources_only,
       });
     }
   }
-  return { items, docId, predicted };
+  return { items, docId, predicted, role };
 }
 
 export function AssessTab({ initialMessages }: { initialMessages?: StoredMessage[] }) {
@@ -153,15 +204,19 @@ export function AssessTab({ initialMessages }: { initialMessages?: StoredMessage
   const nextId = () => ++idRef.current;
 
   const seed = useRef(
-    initialMessages ? hydrate(initialMessages, nextId) : { items: [] as Item[], docId: null, predicted: false },
+    initialMessages
+      ? hydrate(initialMessages, nextId)
+      : { items: [] as Item[], docId: null, predicted: false, role: "unknown" as PartyRole },
   ).current;
 
   const [items, setItems] = useState<Item[]>(seed.items);
   const [input, setInput] = useState("");
   const [pendingFile, setPendingFile] = useState<File | null>(null);
   const [loading, setLoading] = useState(false);
+  const [loadKind, setLoadKind] = useState<keyof typeof STAGES>("assess");
   const [docId, setDocId] = useState<string | null>(seed.docId);
   const [predicted, setPredicted] = useState(seed.predicted);
+  const [partyRole, setPartyRole] = useState<PartyRole>(seed.role);
 
   const seededMatter = useRef(seed.items.length > 0);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -217,6 +272,7 @@ export function AssessTab({ initialMessages }: { initialMessages?: StoredMessage
     if (matter) parts.push(matter.trim());
     for (const it of items) {
       if (it.role === "user") {
+        if (it.control) continue;
         const t = it.text.trim();
 
         if (t && !FULL_ASSESSMENT_RE.test(t)) parts.push(t);
@@ -238,23 +294,25 @@ export function AssessTab({ initialMessages }: { initialMessages?: StoredMessage
       );
   }
 
-  async function runFullAssessment() {
+  async function runFullAssessment(roleOverride?: PartyRole) {
     if (loading) return;
+    const role = roleOverride ?? partyRole;
     const question = assessmentContext();
     if (!question) {
       push({
         id: nextId(),
         role: "assistant",
         kind: "error",
-        content: "Tell me what happened first, then I can run the full assessment.",
+        content: "Describe the facts of the matter first, then the full assessment can run.",
       });
       return;
     }
+    setLoadKind("assess");
     setLoading(true);
     try {
       const data = await postJson<QueryResponse & { conversation_id?: string }>(
         "/api/query",
-        attach("predict", { question }),
+        attach("predict", { question, party_role: role }),
       );
       commitConv("predict", data.conversation_id);
       push({ id: nextId(), role: "assistant", kind: "prediction", data });
@@ -290,6 +348,7 @@ export function AssessTab({ initialMessages }: { initialMessages?: StoredMessage
       return;
     }
 
+    setLoadKind(file ? "document" : "assess");
     setLoading(true);
     try {
       if (file) {
@@ -314,7 +373,7 @@ export function AssessTab({ initialMessages }: { initialMessages?: StoredMessage
       } else if (!predicted) {
         const data = await postJson<QueryResponse & { conversation_id?: string }>(
           "/api/query",
-          attach("predict", { question: text }),
+          attach("predict", { question: text, party_role: partyRole }),
         );
         commitConv("predict", data.conversation_id);
         push({ id: nextId(), role: "assistant", kind: "prediction", data });
@@ -324,6 +383,8 @@ export function AssessTab({ initialMessages }: { initialMessages?: StoredMessage
           answer: string;
           cited_cases?: ChatCited[];
           weak_retrieval?: boolean;
+          verification_status?: CheckStatus;
+          sources_only?: boolean;
           conversation_id?: string;
         }>("/api/chat", attach("predict", { question: text, history: textHistory() }));
         commitConv("predict", d.conversation_id);
@@ -334,6 +395,8 @@ export function AssessTab({ initialMessages }: { initialMessages?: StoredMessage
           content: d.answer,
           cases: d.cited_cases,
           weak: d.weak_retrieval,
+          status: d.verification_status,
+          sourcesOnly: d.sources_only,
         });
       }
     } catch (e) {
@@ -356,20 +419,21 @@ export function AssessTab({ initialMessages }: { initialMessages?: StoredMessage
         id: nextId(),
         role: "assistant",
         kind: "error",
-        content: "Couldn't derive a situation from this document. Try one of the suggested questions instead.",
+        content: "The facts could not be extracted from this document. Try one of the suggested questions instead.",
       });
       return;
     }
-    push({ id: nextId(), role: "user", text: "Assess this document as a case" });
+    push({ id: nextId(), role: "user", text: "Assess this document" });
     if (!seededMatter.current) {
       setSituation(situation);
       seededMatter.current = true;
     }
+    setLoadKind("assess");
     setLoading(true);
     try {
       const data = await postJson<QueryResponse & { conversation_id?: string }>(
         "/api/query",
-        attach("predict", { question: situation }),
+        attach("predict", { question: situation, party_role: partyRole }),
       );
       commitConv("predict", data.conversation_id);
       push({ id: nextId(), role: "assistant", kind: "prediction", data });
@@ -387,7 +451,7 @@ export function AssessTab({ initialMessages }: { initialMessages?: StoredMessage
   }
 
   async function absorbCall({ summary, citations, firstQuestion }: CallResult) {
-    const question = firstQuestion || "Voice consultation";
+    const question = firstQuestion || "Voice session";
     push({ id: nextId(), role: "user", text: question });
     push({ id: nextId(), role: "assistant", kind: "voice", content: summary, citations });
     if (!seededMatter.current) {
@@ -406,6 +470,7 @@ export function AssessTab({ initialMessages }: { initialMessages?: StoredMessage
   async function askDoc(useDocId: string, question: string) {
     if (loading || !question.trim()) return;
     push({ id: nextId(), role: "user", text: question });
+    setLoadKind("research");
     setLoading(true);
     try {
       const d = await postJson<{ answer: string; conversation_id?: string }>(
@@ -424,6 +489,24 @@ export function AssessTab({ initialMessages }: { initialMessages?: StoredMessage
     } finally {
       setLoading(false);
     }
+  }
+
+  function rerunAs(role: PartyRole) {
+    if (loading) return;
+    setPartyRole(role);
+    push({
+      id: nextId(),
+      role: "user",
+      control: true,
+      text: role === "respondent" ? "Re-assess as respondent" : "Re-assess as petitioner",
+    });
+    void runFullAssessment(role);
+  }
+
+  function retryAssessment() {
+    if (loading) return;
+    push({ id: nextId(), role: "user", control: true, text: "Retry verification" });
+    void runFullAssessment();
   }
 
   function startOver() {
@@ -463,6 +546,8 @@ export function AssessTab({ initialMessages }: { initialMessages?: StoredMessage
       onVoice={() => voice.start(botAudioRef.current)}
       loading={loading}
       fileRef={fileRef}
+      partyRole={partyRole}
+      setPartyRole={setPartyRole}
     />
   ) : (
     <VoiceBar
@@ -481,26 +566,25 @@ export function AssessTab({ initialMessages }: { initialMessages?: StoredMessage
     <div className="flex min-h-0 w-full flex-1 flex-col">
       {zeroState ? (
         <TabIntro
-          icon={ScalesIcon}
-          title="What happened?"
-          subtitle="Describe your situation and we'll tell you where you likely stand, grounded in how real Supreme Court cases were decided. Or attach a contract, notice, or order."
+          title="Case Assessment"
+          subtitle="Describe the facts of a matter, or upload a notice, order or contract. Legally AI benchmarks it against comparable Supreme Court judgments."
           composer={composer}
           matter={matter}
           onUseMatter={() => matter && setInput(matter)}
           examples={EXAMPLES.map((ex) => ({
-            label: ex.length > 52 ? ex.slice(0, 52) + "…" : ex,
+            label: ex,
             onClick: () => setInput(ex),
           }))}
         />
       ) : (
         <>
           <div className="mx-auto flex w-full max-w-3xl justify-end">
-            <button onClick={startOver} className="btn-ghost shrink-0 px-3 py-2 text-xs">
+            <button onClick={startOver} className="btn-quiet shrink-0 text-xs">
               Start over
             </button>
           </div>
 
-          <div className="mt-2 flex-1 space-y-6 pb-36">
+          <div className="mt-2 flex-1 space-y-6 pb-6">
             {items.map((it) => {
               const wide = it.role === "assistant" && (it.kind === "prediction" || it.kind === "doc");
               return (
@@ -508,8 +592,10 @@ export function AssessTab({ initialMessages }: { initialMessages?: StoredMessage
                   <Row
                     item={it}
                     onFullAssessment={
-                      it.id === offerAssessmentOn && !loading ? runFullAssessment : undefined
+                      it.id === offerAssessmentOn && !loading ? () => void runFullAssessment() : undefined
                     }
+                    onRerunAs={!loading ? rerunAs : undefined}
+                    onRetry={!loading ? retryAssessment : undefined}
                   />
                 </div>
               );
@@ -521,7 +607,8 @@ export function AssessTab({ initialMessages }: { initialMessages?: StoredMessage
             )}
             {loading && (
               <div className="mx-auto w-full max-w-3xl">
-                <Thinking />
+                <AgentProgress key={loadKind + items.length} stages={STAGES[loadKind]} />
+                {loadKind !== "research" && <ResultSkeleton />}
               </div>
             )}
 
@@ -530,7 +617,7 @@ export function AssessTab({ initialMessages }: { initialMessages?: StoredMessage
             </div>
             <div ref={endRef} />
           </div>
-          <div className="pointer-events-none sticky bottom-0 z-10 -mx-6 bg-gradient-to-t from-parchment via-parchment/95 to-transparent px-6 pb-4 pt-6 lg:-mx-8 lg:px-8">
+          <div className="pointer-events-none sticky bottom-0 z-10 -mx-4 bg-gradient-to-t from-parchment via-parchment/95 to-transparent px-4 pb-4 pt-6 sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8">
             <div className="pointer-events-auto mx-auto w-full max-w-3xl">{composer}</div>
           </div>
         </>
@@ -541,12 +628,22 @@ export function AssessTab({ initialMessages }: { initialMessages?: StoredMessage
   );
 }
 
-function Row({ item, onFullAssessment }: { item: Item; onFullAssessment?: () => void }) {
+function Row({
+  item,
+  onFullAssessment,
+  onRerunAs,
+  onRetry,
+}: {
+  item: Item;
+  onFullAssessment?: () => void;
+  onRerunAs?: (role: PartyRole) => void;
+  onRetry?: () => void;
+}) {
   if (item.role === "user") return <UserBubble text={item.text} fileName={item.fileName} />;
   if (item.kind === "prediction")
     return (
       <FadeUp>
-        <Result res={item.data} />
+        <Result res={item.data} onRerunAs={onRerunAs} onRetry={onRetry} />
       </FadeUp>
     );
   if (item.kind === "doc")
@@ -567,11 +664,19 @@ function Row({ item, onFullAssessment }: { item: Item; onFullAssessment?: () => 
     );
   if (item.kind === "error")
     return (
-      <div className="rounded border-2 border-red-400 bg-red-500/[0.06] px-4 py-3 text-sm text-red-600 dark:text-red-300">
+      <div className="rounded-lg border-2 border-red-400 bg-red-500/[0.06] px-4 py-3 text-sm text-red-600 dark:text-red-400 dark:text-red-300">
         {item.content}
       </div>
     );
-  return <AssistantText content={item.content} cases={item.cases} weak={item.weak} />;
+  return (
+    <AssistantText
+      content={item.content}
+      cases={item.cases}
+      weak={item.weak}
+      status={item.status}
+      sourcesOnly={item.sourcesOnly}
+    />
+  );
 }
 
 function UserBubble({ text, fileName }: { text: string; fileName?: string }) {
@@ -579,13 +684,13 @@ function UserBubble({ text, fileName }: { text: string; fileName?: string }) {
     <div className="flex justify-end">
       <div className="max-w-[85%] space-y-2">
         {fileName && (
-          <div className="ml-auto flex w-fit items-center gap-2 rounded border-2 border-ink bg-surface/70 px-3 py-2 text-xs text-ink/70 backdrop-blur-sm">
+          <div className="ml-auto flex w-fit items-center gap-2 rounded-lg bg-surface/70 px-3 py-2 text-xs text-ink/70">
             <DocIcon className="h-4 w-4 text-gold-600" />
             <span className="max-w-[200px] truncate">{fileName}</span>
           </div>
         )}
         {text && (
-          <div className="whitespace-pre-wrap rounded border-2 border-ink bg-navy-900 px-4 py-2.5 text-sm leading-relaxed text-cream shadow-brutal-sm">
+          <div className="whitespace-pre-wrap rounded-xl bg-ink/[0.06] px-4 py-2.5 text-sm leading-relaxed text-ink">
             {text}
           </div>
         )}
@@ -594,25 +699,47 @@ function UserBubble({ text, fileName }: { text: string; fileName?: string }) {
   );
 }
 
-function AssistantText({ content, cases, weak }: { content: string; cases?: ChatCited[]; weak?: boolean }) {
+function AssistantText({
+  content,
+  cases,
+  weak,
+  status,
+  sourcesOnly,
+}: {
+  content: string;
+  cases?: ChatCited[];
+  weak?: boolean;
+  status?: CheckStatus;
+  sourcesOnly?: boolean;
+}) {
   return (
     <div className="flex justify-start">
       <div className="max-w-[92%] space-y-3">
-        <div className="whitespace-pre-wrap rounded border-2 border-ink bg-surface/65 px-4 py-3 text-sm leading-relaxed text-ink/85 backdrop-blur-md">
-          {weak && (
-            <div className="mb-2 inline-flex rounded border-2 border-gold-500/50 bg-gold-400/15 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-[0.1em] text-gold-700">
-              Limited matching cases
-            </div>
-          )}
-          {content}
-        </div>
-        {cases && cases.length > 0 && (
-          <div className="rounded border-2 border-ink bg-surface/45 px-4 py-3 backdrop-blur-md">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-ink/55">
-                <ScalesIcon className="h-4 w-4 text-gold-600" /> Cases this answer is based on
+        {sourcesOnly ? (
+          <SourcesOnlyNotice notice={content} />
+        ) : (
+          <div className="whitespace-pre-wrap rounded-lg bg-surface/65 px-4 py-3 text-sm leading-relaxed text-ink/85">
+            {(weak || status) && (
+              <div className="mb-2 flex flex-wrap gap-1.5">
+                {weak && (
+                  <span className="inline-flex rounded-full bg-gold-400/15 px-2 py-0.5 font-mono text-[11px] font-medium text-gold-700">
+                    Limited precedent
+                  </span>
+                )}
+                <CheckChip status={status} />
               </div>
-              <TrustBadge verified={cases.length} fabricated={0} />
+            )}
+            {content}
+          </div>
+        )}
+        {cases && cases.length > 0 && (
+          <div className="rounded-lg bg-surface/45 px-4 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-medium text-ink/55">
+                <ScalesIcon className="h-4 w-4 text-gold-600" />{" "}
+                {sourcesOnly ? "Relevant judgments" : "Authorities cited"}
+              </div>
+              {!sourcesOnly && <TrustBadge verified={cases.length} fabricated={0} />}
             </div>
             <div className="mt-2.5 space-y-2">
               {cases.map((c, i) => (
@@ -640,23 +767,23 @@ function DocFollowUp({
 
   return (
     <div className="panel border-gold-500/25 bg-gold-400/[0.05]">
-      <div className="font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-gold-700">
-        Keep going with this document
+      <div className="text-xs font-medium text-gold-700">
+        Continue with this document
       </div>
       <div className="mt-3 flex flex-wrap gap-2">
         <button
           type="button"
           onClick={() => onAssess(analysis)}
-          className="inline-flex cursor-pointer items-center gap-1.5 rounded border-2 border-ink bg-navy-900 px-3.5 py-1.5 text-xs font-semibold text-cream shadow-brutal-sm transition hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-brutal active:translate-x-0 active:translate-y-0 active:shadow-none"
+          className="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-brand px-3.5 py-1.5 text-xs font-medium text-onbrand transition hover:shadow-brutal active:translate-x-0 active:translate-y-0 active:shadow-none"
         >
-          <ScalesIcon className="h-3.5 w-3.5 text-gold-400" /> Assess this as a case
+          <ScalesIcon className="h-3.5 w-3.5 text-gold-400" /> Run a case assessment
         </button>
         {questions.map((q) => (
           <button
             key={q}
             type="button"
             onClick={() => onAsk(analysis.doc_id, q)}
-            className="cursor-pointer rounded border-2 border-ink/25 bg-surface px-3.5 py-1.5 text-left text-xs font-medium text-ink/80 transition hover:border-ink hover:bg-gold-400/10 hover:text-ink"
+            className="cursor-pointer rounded-lg bg-surface px-3.5 py-1.5 text-left text-xs font-medium text-ink/80 transition hover:bg-gold-400/10 hover:text-ink"
           >
             {q}
           </button>
@@ -676,6 +803,8 @@ function Composer({
   onVoice,
   loading,
   fileRef,
+  partyRole,
+  setPartyRole,
 }: {
   input: string;
   setInput: (v: string) => void;
@@ -685,7 +814,9 @@ function Composer({
   onSend: () => void;
   onVoice: () => void;
   loading: boolean;
-  fileRef: React.RefObject<HTMLInputElement>;
+  fileRef: React.RefObject<HTMLInputElement | null>;
+  partyRole: PartyRole;
+  setPartyRole: (r: PartyRole) => void;
 }) {
   const canSend = !loading && (input.trim().length > 0 || !!pendingFile);
   const voiceEnabled = useVoiceEnabled();
@@ -699,89 +830,87 @@ function Composer({
   }, [input]);
 
   return (
-    <div>
-      <div className="group relative">
-        <div
-          aria-hidden
-          className="pointer-events-none absolute -inset-px -z-10 rounded-[1.35rem] bg-[radial-gradient(120%_140%_at_50%_120%,rgba(var(--c-gold-500),0.22),transparent_70%)] opacity-0 blur-md transition-opacity duration-300 group-focus-within:opacity-100"
-        />
-        <div className="relative overflow-hidden rounded border-2 border-ink bg-surface/70 shadow-brutal-sm backdrop-blur-md transition-[box-shadow] duration-200 focus-within:shadow-brutal">
-          <div
-            aria-hidden
-            className="absolute inset-x-0 top-0 h-px scale-x-0 bg-gradient-to-r from-transparent via-gold-500/60 to-transparent transition-transform duration-300 group-focus-within:scale-x-100"
-          />
-
-          {pendingFile && (
-            <div className="mx-2.5 mt-2.5 flex items-center gap-2 rounded border-2 border-gold-500/40 bg-gold-500/[0.06] px-3 py-2 text-xs text-ink/80">
-              <DocIcon className="h-4 w-4 shrink-0 text-gold-600" />
-              <span className="min-w-0 flex-1 truncate">{pendingFile.name}</span>
-              <button
-                onClick={onClearFile}
-                aria-label="Remove file"
-                className="grid h-5 w-5 shrink-0 place-items-center rounded border-2 border-transparent text-ink/40 transition hover:border-ink hover:bg-ink/10 hover:text-ink"
-              >
-                ✕
-              </button>
-            </div>
-          )}
-
-          <div className="flex items-end gap-1.5 p-2.5">
-            <button
-              type="button"
-              onClick={() => fileRef.current?.click()}
-              aria-label="Attach a document"
-              title="Attach a document"
-              className="grid h-9 w-9 shrink-0 place-items-center rounded border-2 border-transparent text-ink/45 transition hover:border-ink hover:bg-ink/[0.06] hover:text-gold-600"
-            >
-              <PaperclipIcon />
-            </button>
-            <input
-              ref={fileRef}
-              type="file"
-              accept={ACCEPT}
-              className="hidden"
-              onChange={(e) => {
-                onPick(e.target.files?.[0]);
-                e.target.value = "";
-              }}
-            />
-            <textarea
-              ref={taRef}
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
-                  e.preventDefault();
-                  onSend();
-                }
-              }}
-              rows={1}
-              placeholder="Describe your situation, attach a document, or ask a question…"
-              className="min-h-[36px] flex-1 resize-none self-center bg-transparent px-1 py-1.5 text-sm leading-relaxed text-ink outline-none placeholder:text-ink/40 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-            />
-            {voiceEnabled && (
-              <button
-                type="button"
-                onClick={onVoice}
-                aria-label="Start a voice conversation"
-                title="Talk instead of typing"
-                className="grid h-9 w-9 shrink-0 place-items-center rounded border-2 border-transparent text-ink/45 transition hover:border-ink hover:bg-ink/[0.06] hover:text-gold-600"
-              >
-                <Mic className="h-5 w-5" strokeWidth={1.8} aria-hidden />
-              </button>
-            )}
-            <button
-              onClick={onSend}
-              disabled={!canSend}
-              aria-label="Send"
-              className="group/send grid h-9 w-9 shrink-0 place-items-center rounded border-2 border-ink bg-brand text-onbrand shadow-brutal-sm transition-all duration-150 enabled:hover:-translate-x-[1px] enabled:hover:-translate-y-[1px] enabled:hover:shadow-brutal enabled:active:translate-x-0 enabled:active:translate-y-0 enabled:active:shadow-none disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              <ArrowIcon className="h-4 w-4 transition-transform duration-200 group-enabled/send:group-hover/send:translate-x-0.5" />
-            </button>
-          </div>
+    <div className="composer">
+      {pendingFile && (
+        <div className="mx-3 mt-3 flex items-center gap-2 rounded-lg bg-gold-400/[0.1] px-3 py-2 text-xs text-ink/80">
+          <DocIcon className="h-4 w-4 shrink-0 text-gold-600" />
+          <span className="min-w-0 flex-1 truncate">{pendingFile.name}</span>
+          <button
+            onClick={onClearFile}
+            aria-label="Remove file"
+            className="grid h-5 w-5 shrink-0 place-items-center rounded-md text-ink/40 transition hover:bg-ink/10 hover:text-ink"
+          >
+            ✕
+          </button>
         </div>
+      )}
+
+      <textarea
+        ref={taRef}
+        value={input}
+        onChange={(e) => setInput(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.shiftKey) {
+            e.preventDefault();
+            onSend();
+          }
+        }}
+        rows={1}
+        placeholder="Describe the facts of your matter, or upload a document…"
+        className="block min-h-[52px] w-full resize-none bg-transparent px-4 pb-1 pt-4 text-[15px] leading-relaxed text-ink outline-none placeholder:text-ink/35 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      />
+
+      <div className="flex items-center gap-1 px-2 pb-2">
+        <button
+          type="button"
+          onClick={() => fileRef.current?.click()}
+          aria-label="Attach a document"
+          title="Attach a document"
+          className="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-ink/45 transition hover:bg-ink/[0.05] hover:text-ink"
+        >
+          <PaperclipIcon />
+        </button>
+        <input
+          ref={fileRef}
+          type="file"
+          accept={ACCEPT}
+          className="hidden"
+          onChange={(e) => {
+            onPick(e.target.files?.[0]);
+            e.target.value = "";
+          }}
+        />
+        <RoleMenu value={partyRole} onChange={setPartyRole} />
+        <span className="flex-1" />
+        {voiceEnabled && (
+          <button
+            type="button"
+            onClick={onVoice}
+            aria-label="Start a voice conversation"
+            title="Use voice"
+            className="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-ink/45 transition hover:bg-ink/[0.05] hover:text-ink"
+          >
+            <Mic className="h-[18px] w-[18px]" strokeWidth={1.8} aria-hidden />
+          </button>
+        )}
+        <button
+          onClick={onSend}
+          disabled={!canSend}
+          aria-label="Send"
+          className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-brand text-onbrand transition duration-150 enabled:active:scale-90 enabled:hover:bg-brand/85 disabled:cursor-not-allowed disabled:bg-ink/10 disabled:text-ink/35"
+        >
+          <ArrowUpIcon />
+        </button>
       </div>
     </div>
+  );
+}
+
+function ArrowUpIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4" aria-hidden>
+      <path d="M12 19V5M6 11l6-6 6 6" />
+    </svg>
   );
 }
 
@@ -802,25 +931,15 @@ function PaperclipIcon() {
   );
 }
 
-function Thinking() {
-  return (
-    <div className="flex justify-start">
-      <div className="rounded border-2 border-ink bg-surface/65 px-4 py-3 backdrop-blur-md">
-        <span className="flex gap-1">
-          {[0, 0.15, 0.3].map((d) => (
-            <span
-              key={d}
-              className="h-1.5 w-1.5 animate-bounce rounded-full bg-ink/40"
-              style={{ animationDelay: `${d}s` }}
-            />
-          ))}
-        </span>
-      </div>
-    </div>
-  );
-}
-
-function Result({ res }: { res: QueryResponse }) {
+function Result({
+  res,
+  onRerunAs,
+  onRetry,
+}: {
+  res: QueryResponse;
+  onRerunAs?: (role: PartyRole) => void;
+  onRetry?: () => void;
+}) {
   if (res.category === "not_legal") {
     if (res.out_of_scope && res.answer) return <OutOfScope res={res} />;
     return <Notice>{res.message}</Notice>;
@@ -835,16 +954,22 @@ function Result({ res }: { res: QueryResponse }) {
   }
 
   const ps = res.prediction_signals;
-  const winPct = typeof res.win_probability === "number" ? Math.round(res.win_probability * 100) : null;
+  const st = standingOf(res);
+
+  if (res.sources_only)
+    return <SourcesOnlyResult res={res} st={st} onRetry={onRetry} onRerunAs={res.standing ? onRerunAs : undefined} />;
 
   const copyText = [
-    `Where you stand: ${stanceFor(winPct).headline}`,
-    winPct !== null ? `Estimated chance of success: ~${winPct}% (based on analogous cases)` : "",
-    `How confident: ${confidenceSentence(res.confidence)}`,
-    res.situation_summary ? `\nYour situation: ${res.situation_summary}` : "",
-    res.reasoning ? `\nWhat this means:\n${res.reasoning}` : "",
+    `Outlook: ${(LEAN_META[st.lean] ?? LEAN_META.unclear).headline}`,
+    countsSentence(st),
+    st.lean === "unclear" && st.abstain_reasons.length
+      ? `Why the outlook is inconclusive: ${st.abstain_reasons.map((r) => r.text).join(" ")}`
+      : "",
+    "Based on how comparable judgments were decided. This is not a prediction of your outcome.",
+    res.situation_summary ? `\nFacts: ${res.situation_summary}` : "",
+    res.reasoning ? `\nAnalysis:\n${res.reasoning}` : "",
     res.cited_cases && res.cited_cases.length
-      ? `\nCases this is based on:\n${res.cited_cases.map((c) => `- ${c.case_name} ${c.citation}`).join("\n")}`
+      ? `\nAuthorities cited:\n${res.cited_cases.map((c) => `- ${c.case_name} ${c.citation}`).join("\n")}`
       : "",
   ]
     .filter(Boolean)
@@ -852,219 +977,391 @@ function Result({ res }: { res: QueryResponse }) {
 
   const hasFactors = !!res.key_factors && res.key_factors.length > 0;
   const hasSteps = !!res.what_would_strengthen && res.what_would_strengthen.length > 0;
-  const hasPrecedent = !!ps?.precedent_vote?.cases && ps.precedent_vote.cases.length > 0;
+  const hasPrecedent = st.cases.length > 0;
   const hasCited = !!res.cited_cases && res.cited_cases.length > 0;
 
-  const analysisCards: React.ReactNode[] = [
-    hasFactors && <StrongWeakPoints key="factors" factors={res.key_factors!} />,
-    hasSteps && <NextSteps key="steps" steps={res.what_would_strengthen!} />,
-  ].filter(Boolean);
-  const evidenceCards: React.ReactNode[] = [
-    hasPrecedent && <PrecedentList key="precedent" vote={ps!.precedent_vote!} />,
-    hasCited && <CitedPanel key="cited" cases={res.cited_cases!} verification={res.verification} />,
-  ].filter(Boolean);
-  const twoColumns = analysisCards.length > 0 && evidenceCards.length > 0;
-  const anySupporting = analysisCards.length > 0 || evidenceCards.length > 0;
+  const cards: { key: string; node: React.ReactNode }[] = [
+    hasFactors && { key: "factors", node: <StrongWeakPoints factors={res.key_factors!} /> },
+    hasPrecedent && { key: "precedent", node: <AnalogueList st={st} /> },
+    hasSteps && { key: "steps", node: <NextSteps steps={res.what_would_strengthen!} /> },
+    hasCited && {
+      key: "cited",
+      node: <CitedPanel cases={res.cited_cases!} verification={res.verification} />,
+    },
+  ].filter(Boolean) as { key: string; node: React.ReactNode }[];
+  const anySupporting = cards.length > 0;
 
   return (
     <section className="space-y-6">
       <div className="flex items-center justify-between">
         <span className="panel-label flex items-center gap-2">
-          <ScalesIcon className="h-3.5 w-3.5 text-gold-600" /> Case assessment
+          <ScalesIcon className="h-3.5 w-3.5 text-gold-600" /> Case Assessment
         </span>
-        <CopyButton text={copyText} label="Copy assessment" />
+        <CopyButton text={copyText} label="Copy report" />
       </div>
 
-      <FadeUp y={10}>
-        <VerdictCard pct={winPct} confidence={res.confidence} precedent={ps?.precedent_vote} note={ps?.note} />
-      </FadeUp>
+      <MaskReveal delay={0}>
+        <StandingCard st={st} onRerunAs={res.standing ? onRerunAs : undefined} />
+      </MaskReveal>
 
       {res.reasoning && (
-        <FadeUp y={8} className="panel">
-          <div className="panel-label">What this means for you</div>
+        <MaskReveal delay={0.16} className="panel">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="panel-label">Analysis</div>
+            <CheckChip status={res.verification_status} />
+          </div>
           <p className="mt-2 whitespace-pre-wrap text-[15px] leading-relaxed text-ink/85">{res.reasoning}</p>
-        </FadeUp>
+          {res.verification_status === "caution" && <FlaggedList flagged={res.validation?.flagged} />}
+        </MaskReveal>
       )}
 
       {anySupporting && (
-        <FadeUp y={8}>
-          {twoColumns ? (
-            <div className="grid items-start gap-5 lg:grid-cols-2">
-              <div className="flex min-w-0 flex-col gap-5">{analysisCards}</div>
-              <div className="flex min-w-0 flex-col gap-5">{evidenceCards}</div>
-            </div>
+        <MaskReveal delay={0.3}>
+          {cards.length > 1 ? (
+            <BalancedColumns items={cards} />
           ) : (
-            <div className="space-y-5">{[...analysisCards, ...evidenceCards]}</div>
+            <div className="space-y-5">{cards.map((c) => <div key={c.key}>{c.node}</div>)}</div>
           )}
-        </FadeUp>
+        </MaskReveal>
       )}
 
       {ps && (
-        <FadeUp y={8}>
-          <MethodDisclosure ps={ps} />
-        </FadeUp>
+        <MaskReveal delay={0.42}>
+          <MethodDisclosure st={st} ps={ps} />
+        </MaskReveal>
       )}
     </section>
   );
 }
 
+function SourcesOnlyResult({
+  res,
+  st,
+  onRetry,
+  onRerunAs,
+}: {
+  res: QueryResponse;
+  st: Standing;
+  onRetry?: () => void;
+  onRerunAs?: (role: PartyRole) => void;
+}) {
+  const sources = res.sources ?? [];
+  const notice =
+    res.notice ?? "We couldn't check the written analysis against the judgments, so we're not showing it.";
+  const copyText = [
+    `Outlook: ${(LEAN_META[st.lean] ?? LEAN_META.unclear).headline}`,
+    countsSentence(st),
+    notice,
+    sources.length
+      ? `\nRelevant judgments:\n${sources.map((c) => `- ${c.case_name} ${c.citation}`).join("\n")}`
+      : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  return (
+    <section className="space-y-6">
+      <div className="flex items-center justify-between">
+        <span className="panel-label flex items-center gap-2">
+          <ScalesIcon className="h-3.5 w-3.5 text-gold-600" /> Case Assessment
+        </span>
+        <CopyButton text={copyText} label="Copy report" />
+      </div>
+
+      <MaskReveal delay={0}>
+        <SourcesOnlyNotice notice={notice} onRetry={onRetry} />
+      </MaskReveal>
+
+      <MaskReveal delay={0.16}>
+        <StandingCard st={st} onRerunAs={onRerunAs} />
+      </MaskReveal>
+
+      {sources.length > 0 && (
+        <MaskReveal delay={0.3} className="panel">
+          <h2 className="flex items-center gap-2 font-serif text-base font-semibold text-ink">
+            <ScalesIcon className="h-4 w-4 text-gold-600" /> Relevant judgments
+          </h2>
+          <p className="mt-1 text-xs text-ink/55">
+            The passages the analysis would have relied on. Preview a passage verbatim, or open a case to read the
+            full judgment.
+          </p>
+          <div className="mt-3 space-y-2.5">
+            {sources.map((c, i) => (
+              <CitedCaseCard key={i} c={c} />
+            ))}
+          </div>
+        </MaskReveal>
+      )}
+    </section>
+  );
+}
+
+function BalancedColumns({ items }: { items: { key: string; node: React.ReactNode }[] }) {
+  const refs = useRef<Record<string, HTMLDivElement | null>>({});
+  const [split, setSplit] = useState<number[] | null>(null);
+  useLayoutEffect(() => {
+    if (split) return;
+    const h = items.map((it) => (refs.current[it.key]?.offsetHeight ?? 0) + 20);
+    let best = items.map((_, i) => i % 2);
+    let bestDiff = Infinity;
+    for (let mask = 0; mask < 1 << items.length; mask += 2) {
+      const sums = [0, 0];
+      h.forEach((v, i) => (sums[(mask >> i) & 1] += v));
+      const diff = Math.abs(sums[0] - sums[1]);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        best = items.map((_, i) => (mask >> i) & 1);
+      }
+    }
+    setSplit(best);
+  }, [split, items]);
+  const cols: React.ReactNode[][] = [[], []];
+  items.forEach((it, i) =>
+    cols[split ? split[i] : i % 2].push(
+      <div key={it.key} ref={(el) => void (refs.current[it.key] = el)}>
+        {it.node}
+      </div>,
+    ),
+  );
+  return (
+    <div className="grid items-start gap-5 xl:grid-cols-2">
+      <div className="flex min-w-0 flex-col gap-5">{cols[0]}</div>
+      <div className="flex min-w-0 flex-col gap-5">{cols[1]}</div>
+    </div>
+  );
+}
+
+const CITED_PREVIEW = 3;
+
 function CitedPanel({ cases, verification }: { cases: CitedCase[]; verification?: Verification }) {
+  const [all, setAll] = useState(false);
+  const shown = all ? cases : cases.slice(0, CITED_PREVIEW);
+  const hidden = cases.length - shown.length;
   return (
     <div className="panel">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="flex items-center gap-2 font-serif text-base font-semibold text-ink">
-          <ScalesIcon className="h-4 w-4 text-gold-600" /> The cases this is based on
+          <ScalesIcon className="h-4 w-4 text-gold-600" /> Authorities cited
         </h2>
         {verification && (
           <TrustBadge verified={verification.verified_count} fabricated={verification.fabricated_count} />
         )}
       </div>
       <p className="mt-1 text-xs text-ink/55">
-        Every case below is a real, indexed judgment, click any one to read it in full.
+        Each authority is an indexed Supreme Court judgment. Select one to read it in full.
       </p>
       <div className="mt-3 space-y-2.5">
-        {cases.map((c, i) => (
+        {shown.map((c, i) => (
           <CitedCaseCard key={i} c={c} />
         ))}
       </div>
+      {(hidden > 0 || all) && cases.length > CITED_PREVIEW && (
+        <button onClick={() => setAll((v) => !v)} className="btn-quiet mt-2 text-xs">
+          {all ? "Show fewer" : `Show all ${cases.length} authorities`}
+        </button>
+      )}
     </div>
   );
 }
 
-type Stance = { word: string; headline: string; tone: "good" | "neutral" | "bad" };
+type LeanMeta = { word: string; headline: string; tone: "good" | "neutral" | "bad" };
 
-function stanceFor(pct: number | null): Stance {
-  if (pct === null)
-    return {
-      word: "No clear lean",
-      headline: "There isn't enough clear precedent to call this one either way.",
-      tone: "neutral",
-    };
-  if (pct >= 65) return { word: "Strong position", headline: "Cases like yours usually succeed.", tone: "good" };
-  if (pct >= 55) return { word: "Leans your way", headline: "The precedent leans in your favour.", tone: "good" };
-  if (pct >= 45)
-    return { word: "Finely balanced", headline: "This one is genuinely finely balanced.", tone: "neutral" };
-  if (pct >= 35) return { word: "Leans against you", headline: "The precedent leans against you.", tone: "bad" };
-  return { word: "Uphill case", headline: "This would be an uphill case.", tone: "bad" };
-}
+const LEAN_META: Record<Lean, LeanMeta> = {
+  favourable: { word: "Favourable", headline: "Precedent favours your position.", tone: "good" },
+  unfavourable: { word: "Unfavourable", headline: "Precedent is against your position.", tone: "bad" },
+  mixed: { word: "Mixed", headline: "Precedent is divided.", tone: "neutral" },
+  unclear: { word: "Inconclusive", headline: "There is not enough precedent to form an outlook.", tone: "neutral" },
+};
 
-function confidenceSentence(confidence?: string): string {
-  switch ((confidence ?? "").toLowerCase()) {
-    case "high":
-      return "We're fairly confident in this read of the precedent.";
-    case "medium":
-      return "We're reasonably confident, with some caveats.";
-    case "low":
-      return "Treat this cautiously, our signals don't fully agree, or there wasn't much closely-matching precedent.";
-    default:
-      return "Treat this as a starting point, not a firm answer.";
-  }
-}
+const TONE: Record<LeanMeta["tone"], { chip: string }> = {
+  good: { chip: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/60" },
+  neutral: { chip: "bg-gold-400/15 text-gold-700 border-gold-500/60" },
+  bad: { chip: "bg-red-500/10 text-red-600 dark:text-red-400 border-red-500/60" },
+};
 
-const TONE: Record<Stance["tone"], { chip: string; bar: string; ring: string }> = {
-  good: {
-    chip: "bg-emerald-500/10 text-emerald-700 border-emerald-500/60",
-    bar: "from-emerald-500 to-emerald-400",
-    ring: "border-emerald-500/50",
+const SIDE_META: Record<Side, { label: string; pill: string; bar: string }> = {
+  favour: {
+    label: "Favourable",
+    pill: "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+    bar: "bg-emerald-500/80",
   },
-  neutral: {
-    chip: "bg-gold-400/15 text-gold-700 border-gold-500/60",
-    bar: "from-gold-500 to-gold-400",
-    ring: "border-ink",
+  against: {
+    label: "Adverse",
+    pill: "border-red-500/40 bg-red-500/10 text-red-600 dark:text-red-400",
+    bar: "bg-red-500/75",
   },
-  bad: {
-    chip: "bg-red-500/10 text-red-600 border-red-500/60",
-    bar: "from-red-500/80 to-red-400/80",
-    ring: "border-red-500/50",
+  mixed: {
+    label: "Mixed or procedural",
+    pill: "border-gold-500/50 bg-gold-400/15 text-gold-700",
+    bar: "bg-gold-500/70",
   },
 };
 
-function VerdictCard({
-  pct,
-  confidence,
-  precedent,
-  note,
-}: {
-  pct: number | null;
-  confidence?: string;
-  precedent?: Signals["precedent_vote"];
-  note?: string | null;
-}) {
-  const s = stanceFor(pct);
-  const tone = TONE[s.tone];
+const ROLE_WORDS: Record<PartyRole, string> = {
+  filer: "the petitioner or appellant",
+  respondent: "the respondent",
+  unknown: "the petitioner or appellant",
+};
 
-  const basis =
-    precedent?.applicable && precedent.n_cases
-      ? `Of ${precedent.n_cases} closely-matching Supreme Court ${
-          precedent.n_cases === 1 ? "case" : "cases"
-        }, ${precedent.won} ${precedent.won === 1 ? "was" : "were"} decided in the applicant's favour and ${precedent.lost} against.`
-      : null;
+function legacyStanding(res: QueryResponse): Standing {
+  const ps = res.prediction_signals;
+  const pv = ps?.precedent_vote;
+  const cases: StandingCase[] = (pv?.cases ?? []).map((c) => ({
+    case_name: c.case_name,
+    citation: c.citation,
+    outcome: c.outcome,
+    bucket: c.label === 1 ? "allowed" : "dismissed",
+    for_user: c.label === 1 ? "favour" : "against",
+    relevance: null,
+  }));
+  const dir = (p: number | null | undefined) =>
+    typeof p === "number" && Math.abs(p - 0.5) >= 0.1 ? (p >= 0.5 ? "favour" : "against") : null;
+  return {
+    lean: "unclear",
+    party_role: "unknown",
+    assumed_role: true,
+    legacy: true,
+    counts: {
+      favour: pv?.won ?? 0,
+      against: pv?.lost ?? 0,
+      mixed: 0,
+      analogues: (pv?.won ?? 0) + (pv?.lost ?? 0) || cases.length,
+    },
+    cases,
+    abstain_reasons: [
+      {
+        code: "legacy",
+        text: "This assessment was saved by an earlier version that showed a percentage. Run it again for the current outlook.",
+      },
+    ],
+    signals: {
+      past_cases: pv?.n_cases ? (pv.won > pv.lost ? "favour" : pv.won < pv.lost ? "against" : "split") : null,
+      trained_model: ps?.classifier?.available ? dir(ps.classifier.win_probability) : null,
+      analysis: ps?.llm_forecast?.label === 1 ? "favour" : ps?.llm_forecast?.label === 0 ? "against" : null,
+    },
+    base_rate: null,
+  };
+}
+
+function standingOf(res: QueryResponse): Standing {
+  return res.standing ?? legacyStanding(res);
+}
+
+function countsSentence(st: Standing): string {
+  const { favour, against, mixed, analogues } = st.counts;
+  if (!analogues) return "No comparable Supreme Court judgments were found in the library.";
+  if (analogues === 1) {
+    const how = favour ? "was decided in your favour" : against ? "was decided against your side" : "ended in a mixed or procedural outcome";
+    return `Only one comparable Supreme Court judgment was found, and it ${how}.`;
+  }
+  const parts = [`${favour} favourable`, `${against} adverse`];
+  if (mixed) parts.push(`${mixed} mixed or procedural`);
+  const last = parts.pop();
+  return `${analogues} comparable Supreme Court judgments: ${parts.join(", ")}${parts.length ? " and " : ""}${last}.`;
+}
+
+function baseRateSentence(st: Standing): string | null {
+  const br = st.base_rate;
+  if (!br || typeof br.filer_won_share !== "number") return null;
+  const filerTenths = Math.round(br.filer_won_share * 10);
+  const respondent = st.party_role === "respondent";
+  const tenths = respondent ? 10 - filerTenths : filerTenths;
+  const who = respondent ? "the respondent" : "the petitioner or appellant";
+  return `Baseline: across all ${br.n_cases.toLocaleString("en-IN")} judgments in the library, ${who} succeeded in about ${tenths} in 10 decided matters.`;
+}
+
+function StandingCard({ st, onRerunAs }: { st: Standing; onRerunAs?: (role: PartyRole) => void }) {
+  const meta = LEAN_META[st.lean] ?? LEAN_META.unclear;
+  const tone = TONE[meta.tone];
+  const { favour, against, mixed, analogues } = st.counts;
+  const base = baseRateSentence(st);
 
   return (
-    <div className={`panel-hero overflow-hidden border-l-[3px] ${tone.ring}`}>
-      <div className="panel-label">Where you stand</div>
+    <div className="panel-hero overflow-hidden">
+      <div className="panel-label">Outlook</div>
 
       <div className="mt-2 flex flex-wrap items-start justify-between gap-3">
-        <h2 className="max-w-2xl font-serif text-2xl font-semibold leading-snug text-ink sm:text-[2rem]">{s.headline}</h2>
-        <span className={`shrink-0 rounded-full border px-3 py-1 font-mono text-[10px] font-semibold uppercase tracking-[0.1em] ${tone.chip}`}>{s.word}</span>
+        <h2 className="max-w-2xl font-serif text-2xl font-semibold leading-snug text-ink sm:text-[2rem]">{meta.headline}</h2>
+        <span className={`shrink-0 rounded-full border px-3 py-1 font-mono text-[11px] font-medium ${tone.chip}`}>
+          {meta.word}
+        </span>
       </div>
 
-      {basis && <p className="mt-3 max-w-2xl text-sm leading-relaxed text-ink/70">{basis}</p>}
+      <p className="mt-3 max-w-2xl text-sm leading-relaxed text-ink/75">{countsSentence(st)}</p>
 
-      <div className="mt-5 grid gap-4 sm:grid-cols-[1fr_auto] sm:items-end">
-        {pct !== null ? (
-          <div>
-            <div className="flex items-baseline justify-between">
-              <span
-                className="text-sm text-ink/60"
-                title="An estimate of how often applicants in closely-matching past cases prevailed. It reflects the precedent, not a guarantee about your specific facts."
-              >
-                Estimated chance of success
-              </span>
-            </div>
-            <div className="mt-2 h-2.5 overflow-hidden rounded-full bg-ink/10">
-              <MotionBar pct={pct} delay={0.15} className={`h-full rounded-full bg-gradient-to-r ${tone.bar}`} />
-            </div>
-            <p className="mt-1.5 text-[11px] text-ink/45">
-              A rough estimate from how similar past cases were decided, not a promise about yours.
-            </p>
+      {analogues > 0 && (
+        <div className="mt-4">
+          <div
+            className="flex h-3 overflow-hidden rounded-full bg-ink/10"
+            role="img"
+            aria-label={`${favour} favourable, ${against} adverse, ${mixed} mixed or procedural`}
+          >
+            {(["favour", "mixed", "against"] as Side[]).map((k) =>
+              st.counts[k] ? (
+                <div key={k} className={SIDE_META[k].bar} style={{ width: `${(st.counts[k] / analogues) * 100}%` }} />
+              ) : null,
+            )}
           </div>
-        ) : (
-          <div />
-        )}
-        {pct !== null && (
-          <div className="shrink-0 text-right">
-            <div className="font-serif text-4xl font-semibold leading-none text-ink tabular-nums sm:text-5xl">{pct}%</div>
+          <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-ink/55">
+            <span><span className="font-semibold text-emerald-700 dark:text-emerald-300">{favour}</span> favourable</span>
+            {mixed > 0 && <span><span className="font-semibold text-gold-700">{mixed}</span> mixed or procedural</span>}
+            <span><span className="font-semibold text-red-600 dark:text-red-400">{against}</span> adverse</span>
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
-      <div className="mt-5 rounded-[10px] border border-ink/10 bg-ink/[0.03] p-3.5 text-xs leading-relaxed text-ink/65">
-        <span className="font-semibold text-ink/80">How sure are we? </span>
-        {confidenceSentence(confidence)}
-        {note && <span className="mt-1 block text-ink/55">{note}</span>}
+      {st.lean === "unclear" && st.abstain_reasons.length > 0 && (
+        <div className="mt-4 rounded-[10px] border border-gold-500/40 bg-gold-400/[0.07] p-3.5 text-xs leading-relaxed text-ink/75">
+          <span className="font-semibold text-ink/85">Why the outlook is inconclusive</span>
+          <ul className="mt-1.5 list-disc space-y-1 pl-4">
+            {st.abstain_reasons.map((r) => (
+              <li key={r.code}>{r.text}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {!st.legacy && (
+        <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-ink/60">
+          <span>
+            Assessed for {ROLE_WORDS[st.party_role]}
+            {st.assumed_role ? " (no side was specified)" : ""}.
+          </span>
+          {onRerunAs && (
+            <button
+              type="button"
+              onClick={() => onRerunAs(st.party_role === "respondent" ? "filer" : "respondent")}
+              className="rounded-full bg-ink/[0.05] px-3 py-1 font-medium text-ink/75 transition hover:bg-ink/[0.09] hover:text-ink"
+            >
+              {st.party_role === "respondent" ? "Re-assess as petitioner" : "Re-assess as respondent"}
+            </button>
+          )}
+        </div>
+      )}
+
+      <div className="mt-4 rounded-[10px] bg-ink/[0.03] p-3.5 text-xs leading-relaxed text-ink/65">
+        The outlook reflects how comparable judgments were decided. It is not a prediction of your outcome and has not
+        been validated on lay descriptions of facts.
+        {base && <span className="mt-1 block text-ink/55">{base}</span>}
       </div>
     </div>
   );
 }
 
-const ASSESSMENT_META: Record<Factor["assessment"], { tag: string; rail: string; chip: string; iconWrap: string }> = {
+const ASSESSMENT_META: Record<Factor["assessment"], { tag: string; chip: string; iconWrap: string }> = {
   favorable: {
-    tag: "In your favour",
-    rail: "border-l-emerald-500/70",
-    chip: "bg-emerald-500/10 text-emerald-700 ring-emerald-500/25 dark:text-emerald-300",
+    tag: "Strength",
+        chip: "bg-emerald-500/10 text-emerald-700 ring-emerald-500/25 dark:text-emerald-300",
     iconWrap: "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400",
   },
   unfavorable: {
-    tag: "Against you",
-    rail: "border-l-red-500/70",
-    chip: "bg-red-500/10 text-red-600 ring-red-500/25 dark:text-red-300",
+    tag: "Risk",
+        chip: "bg-red-500/10 text-red-600 dark:text-red-400 ring-red-500/25 dark:text-red-300",
     iconWrap: "bg-red-500/10 text-red-600 dark:text-red-400",
   },
   unclear: {
-    tag: "Depends on detail",
-    rail: "border-l-ink/25",
-    chip: "bg-ink/5 text-ink/60 ring-ink/15",
+    tag: "Fact-dependent",
+        chip: "bg-ink/5 text-ink/60 ring-ink/15",
     iconWrap: "bg-ink/5 text-ink/45",
   },
 };
@@ -1112,38 +1409,38 @@ function StrongWeakPoints({ factors }: { factors: Factor[] }) {
     <div className="panel">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="font-serif text-base font-semibold text-ink">Your strong and weak points</h2>
+          <h2 className="font-serif text-base font-semibold text-ink">Key factors</h2>
           <p className="mt-1 text-xs text-ink/55">
-            The factors the analogous cases turned on, weighed against your situation.
+            The issues comparable judgments turned on, weighed against the facts of this matter.
           </p>
         </div>
-        <div className="flex shrink-0 items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-[0.06em]">
+        <div className="flex shrink-0 items-center gap-1.5 text-[11px] font-medium">
           <span className="rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-emerald-700 dark:text-emerald-300">
-            {tally.favorable} for
+            {tally.favorable} {tally.favorable === 1 ? "strength" : "strengths"}
           </span>
-          <span className="rounded-full border border-red-500/40 bg-red-500/10 px-2 py-0.5 text-red-600 dark:text-red-300">
-            {tally.unfavorable} against
+          <span className="rounded-full border border-red-500/40 bg-red-500/10 px-2 py-0.5 text-red-600 dark:text-red-400 dark:text-red-300">
+            {tally.unfavorable} {tally.unfavorable === 1 ? "risk" : "risks"}
           </span>
-          <span className="rounded-full border border-ink/15 bg-ink/5 px-2 py-0.5 text-ink/55">{tally.unclear} depends</span>
+          <span className="rounded-full bg-ink/5 px-2 py-0.5 text-ink/55">{tally.unclear} fact-dependent</span>
         </div>
       </div>
 
-      <ul className="mt-4 space-y-2">
+      <ul className="mt-4 divide-y divide-ink/[0.07]">
         {factors.map((f, i) => {
           const m = ASSESSMENT_META[f.assessment] ?? ASSESSMENT_META.unclear;
           return (
             <li
               key={i}
-              className={`flex items-start gap-3 rounded-[10px] border border-l-[4px] border-ink/10 bg-ink/[0.02] px-3.5 py-3 dark:bg-white/[0.02] ${m.rail}`}
+              className="flex items-start gap-3 py-3"
             >
-              <span className={`mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-ink/10 ${m.iconWrap}`}>
+              <span className={`mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-lg ${m.iconWrap}`}>
                 <FactorIcon kind={f.assessment} />
               </span>
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                   <span className="text-sm font-semibold text-ink">{f.factor}</span>
                   <span
-                    className={`whitespace-nowrap rounded px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-[0.08em] ring-2 ring-inset ${m.chip}`}
+                    className={`whitespace-nowrap rounded-full px-2 py-0.5 font-mono text-[11px] font-medium ring-1 ring-inset ${m.chip}`}
                   >
                     {m.tag}
                   </span>
@@ -1161,9 +1458,9 @@ function StrongWeakPoints({ factors }: { factors: Factor[] }) {
 function NextSteps({ steps }: { steps: string[] }) {
   return (
     <div className="panel border-gold-500/25 bg-gold-400/[0.05]">
-      <h2 className="font-serif text-base font-semibold text-ink">What you can do next</h2>
+      <h2 className="font-serif text-base font-semibold text-ink">Recommended next steps</h2>
       <p className="mt-1 text-xs text-ink/60">
-        Concrete things that helped applicants in similar cases, worth discussing with an advocate.
+        Steps that strengthened comparable matters. Review them with an advocate.
       </p>
       <ul className="mt-4 space-y-2.5 text-sm text-ink/80">
         {steps.map((step, i) => (
@@ -1179,40 +1476,39 @@ function NextSteps({ steps }: { steps: string[] }) {
   );
 }
 
-function PrecedentList({ vote }: { vote: NonNullable<Signals["precedent_vote"]> }) {
+function AnalogueList({ st }: { st: Standing }) {
+  const { favour, against, mixed } = st.counts;
   return (
     <div className="panel">
       <h2 className="font-serif text-base font-semibold text-ink">
-        Real cases like yours{" "}
+        Comparable judgments{" "}
         <span className="text-sm font-normal text-ink/50">
-          ({vote.won} won · {vote.lost} lost)
+          ({favour} favourable, {against} adverse{mixed ? `, ${mixed} mixed or procedural` : ""})
         </span>
       </h2>
       <p className="mt-1 text-xs text-ink/55">
-        How the Supreme Court actually decided the closest matches to your situation.
+        How the Supreme Court decided the matters closest to yours, from your side of the case.
       </p>
       <ul className="mt-3 space-y-2.5">
-        {vote.cases!.map((c, i) => {
-          const won = c.label === 1;
+        {st.cases.map((c, i) => {
+          const m = SIDE_META[c.for_user] ?? SIDE_META.mixed;
           return (
             <li
               key={i}
-              className="flex items-center justify-between gap-3 rounded-[10px] border border-ink/10 bg-ink/[0.02] px-4 py-3 transition hover:border-ink/25"
+              className="flex items-center justify-between gap-3 rounded-lg px-3 py-2.5 transition hover:bg-ink/[0.04]"
             >
               <div className="min-w-0">
                 <div className="truncate text-sm font-semibold text-ink">{c.case_name}</div>
-                <div className="text-xs text-ink/50">{c.citation || "Supreme Court of India"}</div>
+                <div className="truncate text-xs text-ink/50">
+                  {[c.citation || "Supreme Court of India", c.year].filter(Boolean).join(", ")}
+                  {c.outcome && <span className="text-ink/40">. {c.outcome}</span>}
+                </div>
               </div>
-              <div className="flex shrink-0 items-center gap-3">
-                <span className="text-xs tabular-nums text-ink/50">{Math.round(c.similarity * 100)}% similar</span>
-                <span
-                  className={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-[0.08em] ${
-                    won ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700" : "border-red-500/40 bg-red-500/10 text-red-600"
-                  }`}
-                >
-                  {won ? "Applicant won" : "Applicant lost"}
-                </span>
-              </div>
+              <span
+                className={`shrink-0 whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[11px] font-medium ${m.pill}`}
+              >
+                {m.label}
+              </span>
             </li>
           );
         })}
@@ -1221,47 +1517,52 @@ function PrecedentList({ vote }: { vote: NonNullable<Signals["precedent_vote"]> 
   );
 }
 
-function MethodDisclosure({ ps }: { ps: Signals }) {
-  const pv = ps.precedent_vote;
-  const cls = ps.classifier;
-  const llm = ps.llm_forecast;
-  const fmt = (v: number | null | undefined) => (typeof v === "number" ? `${Math.round(v * 100)}%` : "N/A");
+function dirWord(d: string | null | undefined): string {
+  if (d === "favour") return "Favourable";
+  if (d === "against") return "Adverse";
+  if (d === "split") return "Divided";
+  return "Inconclusive";
+}
 
-  const llmDecided = !!llm?.likely_outcome && llm.likely_outcome !== "Uncertain";
-
+function MethodDisclosure({ st, ps }: { st: Standing; ps?: Signals }) {
+  const sig = st.signals;
+  const { favour, against, mixed } = st.counts;
   const rows = [
     {
-      key: "Past cases",
-      value: pv?.applicable ? fmt(pv.win_probability) : "N/A",
-      sub: pv?.n_cases ? `${pv.won}/${pv.n_cases} similar cases were won` : "no decided matches",
+      key: "Precedent",
+      value: dirWord(sig?.past_cases),
+      sub: st.counts.analogues
+        ? `${favour} favourable, ${against} adverse${mixed ? `, ${mixed} mixed or procedural` : ""}`
+        : "no comparable judgments",
     },
     {
-      key: "Trained model",
-      value: cls?.available ? fmt(cls.win_probability) : "N/A",
-      sub: cls?.available ? "a model trained on past judgments" : "unavailable",
+      key: "Outcome model",
+      value: ps?.classifier?.available === false ? "Unavailable" : dirWord(sig?.trained_model),
+      sub: "trained on past judgments; uncalibrated, so only its direction is used",
     },
     {
-      key: "AI reasoning",
-      value: llmDecided ? (llm!.label === 1 ? "in favour" : "against") : "No clear lean",
-      sub: llmDecided ? "weighing the retrieved cases" : "didn't commit either way on these cases",
+      key: "AI analysis",
+      value: dirWord(sig?.analysis),
+      sub: sig?.analysis ? "reasoned from the retrieved judgments" : "reached no firm view on these judgments",
     },
   ];
 
   return (
     <details className="panel group">
       <summary className="flex cursor-pointer list-none items-center justify-between gap-3">
-        <span className="font-serif text-base font-semibold text-ink">How we worked this out</span>
-        <span className="text-xs text-ink/50 transition group-open:hidden">Show the details</span>
+        <span className="font-serif text-base font-semibold text-ink">Methodology</span>
+        <span className="text-xs text-ink/50 transition group-open:hidden">Show details</span>
         <span className="hidden text-xs text-ink/50 group-open:inline">Hide</span>
       </summary>
       <p className="mt-3 text-sm leading-relaxed text-ink/70">
-        We don&apos;t rely on a single guess. Three independent signals weigh in, and our confidence depends on how
-        much they agree, when they pull in different directions, we say so instead of pretending to be certain.
+        Three independent signals are combined. Where they disagree, or comparable judgments are too few, the outlook
+        is marked &ldquo;Inconclusive&rdquo;. No percentage is shown, because none of these signals is calibrated to
+        produce a reliable one.
       </p>
       <div className="mt-4 grid gap-3 sm:grid-cols-3">
         {rows.map((r) => (
-          <div key={r.key} className="rounded-[10px] border border-ink/10 bg-ink/[0.02] p-3">
-            <div className="font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-ink/50">{r.key}</div>
+          <div key={r.key} className="rounded-[10px] bg-ink/[0.02] p-3">
+            <div className="text-xs font-medium text-ink/50">{r.key}</div>
             <div className="mt-1.5 font-serif text-xl font-semibold text-ink">{r.value}</div>
             <div className="mt-1 text-[11px] leading-snug text-ink/55">{r.sub}</div>
           </div>
@@ -1271,12 +1572,102 @@ function MethodDisclosure({ ps }: { ps: Signals }) {
   );
 }
 
+const ROLE_OPTIONS: { value: PartyRole; label: string; hint: string }[] = [
+  { value: "filer", label: "Petitioner / Appellant", hint: "You are filing, suing, appealing or seeking relief" },
+  { value: "respondent", label: "Respondent", hint: "The other side brought the case or appeal against you" },
+  { value: "unknown", label: "Not specified", hint: "Assessed as the petitioner, and the result says so" },
+];
+
+function RoleMenu({ value, onChange }: { value: PartyRole; onChange: (r: PartyRole) => void }) {
+  const [open, setOpen] = useState(false);
+  const [hover, setHover] = useState<PartyRole | null>(null);
+  const ref = useRef<HTMLDivElement>(null);
+  const current = ROLE_OPTIONS.find((o) => o.value === value) ?? ROLE_OPTIONS[ROLE_OPTIONS.length - 1];
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  return (
+    <div ref={ref} className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        className="flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-[13px] text-ink/55 transition hover:bg-ink/[0.05] hover:text-ink"
+      >
+        <span className="hidden sm:inline">Acting for</span>
+        <span className="font-medium text-ink/80">{current.label}</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={`h-3.5 w-3.5 transition-transform ${open ? "rotate-180" : ""}`} aria-hidden>
+          <path d="M6 9l6 6 6-6" />
+        </svg>
+      </button>
+      {open && (
+        <div
+          role="listbox"
+          aria-label="Acting for"
+          className="absolute bottom-full left-0 z-30 mb-2 w-72 rounded-xl bg-surface p-1.5"
+          style={{ boxShadow: "var(--elev-pop)" }}
+        >
+          <p className="px-2.5 pb-1 pt-1.5 text-xs font-medium text-ink/40">Acting for</p>
+          <div onMouseLeave={() => setHover(null)}>
+          {ROLE_OPTIONS.map((o) => {
+            const on = value === o.value;
+            const lit = (hover ?? value) === o.value;
+            return (
+              <motion.button
+                whileTap={{ scale: 0.98 }}
+                onMouseEnter={() => setHover(o.value)}
+                onFocus={() => setHover(o.value)}
+                key={o.value}
+                type="button"
+                role="option"
+                aria-selected={on}
+                onClick={() => {
+                  onChange(o.value);
+                  setOpen(false);
+                }}
+                className="relative flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left"
+              >
+                {lit && <GlidePill id="role-opt" className="rounded-lg bg-ink/[0.06]" />}
+                <span className="relative mt-0.5 grid h-4 w-4 shrink-0 place-items-center text-gold-600">
+                  {on && (
+                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-3.5 w-3.5" aria-hidden>
+                      <path d="M3.5 8.5l3 3 6-7" />
+                    </svg>
+                  )}
+                </span>
+                <span className="relative">
+                  <span className="block text-sm font-medium text-ink">{o.label}</span>
+                  <span className="block text-xs leading-snug text-ink/50">{o.hint}</span>
+                </span>
+              </motion.button>
+            );
+          })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function OutOfScope({ res }: { res: QueryResponse }) {
   return (
     <section className="space-y-4">
-      <div className="flex items-start gap-2 rounded border-2 border-gold-500/50 bg-gold-400/10 px-4 py-3 text-sm leading-relaxed text-ink/80">
-        <span className="mt-0.5 shrink-0 rounded border-2 border-gold-500/40 bg-gold-400/30 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-gold-700">
-          Outside legal scope
+      <div className="flex items-start gap-2 rounded-lg bg-gold-400/10 px-4 py-3 text-sm leading-relaxed text-ink/80">
+        <span className="mt-0.5 shrink-0 rounded-full bg-gold-400/30 px-2 py-0.5 font-mono text-[11px] font-medium text-gold-700">
+          Outside scope
         </span>
         <span>{res.message}</span>
       </div>
@@ -1287,7 +1678,7 @@ function OutOfScope({ res }: { res: QueryResponse }) {
 
       {res.web_sources && res.web_sources.length > 0 && (
         <div className="panel">
-          <h2 className="font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-ink/55">Sources from the web</h2>
+          <h2 className="text-xs font-medium text-ink/55">Web sources</h2>
           <ol className="mt-3 space-y-2">
             {res.web_sources.map((sourceItem, i) => (
               <li key={i} className="flex gap-2 text-sm">

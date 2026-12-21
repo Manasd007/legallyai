@@ -1,7 +1,6 @@
-/** @type {import('next').NextConfig} */
 const nextConfig = {
+  experimental: { proxyTimeout: 120_000 },
   async rewrites() {
-    // Proxy /api/* to the FastAPI backend during local dev.
     const backend = process.env.BACKEND_URL || "http://localhost:8000";
     return [{ source: "/api/:path*", destination: `${backend}/api/:path*` }];
   },

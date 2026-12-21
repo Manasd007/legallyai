@@ -17,6 +17,6 @@ def search(query: str, n: int = 5) -> list[dict]:
                 "url": (r.get("href") or "").strip(),
             })
         return [r for r in out if r["snippet"] or r["title"]]
-    except Exception as e:  # noqa: BLE001 - search is best-effort
+    except Exception as e:  # noqa: BLE001
         log.warning("Web search failed: %s", e)
         return []

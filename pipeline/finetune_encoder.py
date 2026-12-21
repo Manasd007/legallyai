@@ -1,27 +1,3 @@
-"""Optional Phase — fine-tune InLegalBERT on PredEx for win/lose (brief §10).
-
-Produces the calibrated 3rd signal of the ensemble (backend/ensemble.py). Trains
-a 2-class sequence classifier (class 1 = applicant WINS / Appeal granted; class 0
-= dismissed) and saves weights to data/models/predex_inlegalbert/, which
-backend/classifier.py loads automatically (config CLASSIFIER_MODEL_PATH).
-
-Run OFFLINE on free GPU (Colab/Kaggle). Example in Colab:
-    !pip install -r pipeline/requirements.txt datasets
-    !python pipeline/finetune_encoder.py --dataset <verified_predex_id> \
-        --text-col <col> --label-col <col> --epochs 3
-
-DATA SOURCE — VERIFY BEFORE RUNNING:
-  PredEx is the L-NLProc collection on Hugging Face (huggingface.co/L-NLProc)
-  and github.com/ShubhamKumarNigam/PredEx (ACL 2024 Findings). The exact dataset
-  id and column names vary across the collection's splits, so pass them via
-  --dataset / --text-col / --label-col, OR point --local-train at a CSV/JSON you
-  downloaded from the GitHub repo. The script auto-detects columns if you omit
-  them, but always sanity-check the printed label distribution.
-
-Why a trained classifier at all: an LLM's stated confidence is poorly calibrated;
-a model trained on real Granted/Dismissed labels yields a trustworthy probability
-and is benchmarkable against the PredEx test split (~0.78 macro-F1 ceiling).
-"""
 from __future__ import annotations
 
 import os
@@ -38,7 +14,6 @@ log = logging.getLogger("finetune_encoder")
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUT = ROOT / "data" / "models" / "predex_inlegalbert"
 
-# Heuristics for auto-detecting columns when not provided.
 TEXT_COL_HINTS = ["text", "input", "case", "facts", "judgment", "context", "body"]
 LABEL_COL_HINTS = ["label", "outcome", "decision", "verdict", "target", "y"]
 
@@ -47,7 +22,6 @@ LOSE_TOKENS = ("dismiss", "reject", "deny", "lose", "loss", "0", "against")
 
 
 def _normalize_label(value) -> int | None:
-    """Map a raw label (str/int) to 1 (win) / 0 (loss) / None (drop)."""
     if value is None:
         return None
     if isinstance(value, (int, float)) and not isinstance(value, bool):
@@ -71,15 +45,13 @@ def _pick_col(columns: list[str], hints: list[str], exclude: set[str]) -> str | 
 
 
 def _stream_balanced(args):
-    """Stream a (gated/huge) HF dataset and collect up to --limit rows, balanced
-    by class when --label-col is known. Avoids downloading millions of rows."""
     import pandas as pd
     from datasets import load_dataset  # type: ignore
 
     ds = load_dataset(args.dataset, split=args.split, streaming=True)
     try:
         ds = ds.shuffle(seed=42, buffer_size=10000)
-    except Exception:  # noqa: BLE001 - some streams don't support shuffle
+    except Exception:  # noqa: BLE001
         pass
 
     label_col = args.label_col
@@ -110,7 +82,6 @@ def _stream_balanced(args):
 
 
 def _load_frame(args):
-    """Return a pandas DataFrame from HF datasets or a local CSV/JSON."""
     import pandas as pd
 
     if args.local_train:
@@ -175,7 +146,6 @@ def main() -> None:
     if df["label"].nunique() < 2:
         raise SystemExit("Only one class present after normalization — check --label-col.")
 
-    # Stratified-ish split (90/10).
     df = df.sample(frac=1.0, random_state=42).reset_index(drop=True)
     n_val = max(1, int(len(df) * 0.1))
     val_df, train_df = df.iloc[:n_val], df.iloc[n_val:]

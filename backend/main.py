@@ -11,6 +11,7 @@ import threading
 import time
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -39,11 +40,12 @@ from textutil import normalize_query
 setup_logging()
 log = logging.getLogger("legally.main")
 
-ANSWER_CACHE_VERSION = "v3"
+ANSWER_CACHE_VERSION = "v7"
 
 
-def _answer_cache_key(question: str) -> str:
-    return f"{ANSWER_CACHE_VERSION}|{get_settings().corpus_revision}|{normalize_query(question)}"
+def _answer_cache_key(question: str, party_role: str | None = None) -> str:
+    role = ensemble_mod.normalize_role(party_role)
+    return f"{ANSWER_CACHE_VERSION}|{get_settings().corpus_revision}|{role}|{normalize_query(question)}"
 
 app = FastAPI(title="Legally AI", version="0.1.0")
 app.add_middleware(
@@ -56,12 +58,6 @@ app.add_middleware(
 
 @app.middleware("http")
 async def log_requests(request: Request, call_next):
-    """Assign a request id and log every request's method, path, status and time.
-
-    The id is stamped on all log lines produced while handling the request
-    (including pipeline stages and LLM calls) so one request can be followed
-    end to end, and is echoed back in the ``X-Request-ID`` response header.
-    """
     rid = new_request_id()
     start = time.perf_counter()
     client = request.client.host if request.client else "-"
@@ -91,7 +87,6 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONR
 
 @app.on_event("startup")
 def _warmup_models() -> None:
-
     def _load() -> None:
         try:
             retrieval_mod._load_index()
@@ -106,11 +101,20 @@ def _warmup_models() -> None:
                 lexical._build()
                 rerank._load()
                 log.info("Warmup complete: BM25 index + cross-encoder reranker ready.")
-            except Exception as e:  # noqa: BLE001 - hybrid/rerank are best-effort
+            except Exception as e:  # noqa: BLE001
                 log.warning("Hybrid/rerank warmup failed (non-fatal): %s", e)
+            classifier_mod._load()
+            log.info("Warmup complete: outcome classifier ready.")
+            try:
+                probe = "termination of service without notice or inquiry"
+                retrieval_mod.retrieve(probe, probe)
+                classifier_mod.predict_win(probe)
+                log.info("Warmup complete: first-inference costs absorbed.")
+            except Exception as e:  # noqa: BLE001
+                log.warning("Warmup probe failed (non-fatal): %s", e)
         except FileNotFoundError as e:
             log.warning("Warmup skipped (index not built): %s", e)
-        except Exception as e:  # noqa: BLE001 - warmup is best-effort
+        except Exception as e:  # noqa: BLE001
             log.warning("Warmup failed (non-fatal): %s", e)
 
     threading.Thread(target=_load, name="model-warmup", daemon=True).start()
@@ -133,35 +137,43 @@ def get_user_id(authorization: str | None = Header(default=None)) -> str:
     token = authorization.removeprefix("Bearer ").strip()
     if not token:
         return "dev-user"
-    try:
-        import jwt
+    import jwt
 
-        leeway = 60
+    try:
         alg = jwt.get_unverified_header(token).get("alg", "")
         if alg in ("ES256", "RS256", "EdDSA"):
             signing_key = _jwks_client().get_signing_key_from_jwt(token).key
+            claims = jwt.decode(token, signing_key, algorithms=[alg], audience="authenticated", leeway=60)
+        elif alg == "HS256" and get_settings().supabase_jwt_secret:
             claims = jwt.decode(
-                token, signing_key, algorithms=[alg], audience="authenticated", leeway=leeway
+                token,
+                get_settings().supabase_jwt_secret,
+                algorithms=["HS256"],
+                audience="authenticated",
+                leeway=60,
             )
         else:
-            secret = get_settings().supabase_jwt_secret
-            if secret:
-                claims = jwt.decode(
-                    token, secret, algorithms=["HS256"], audience="authenticated", leeway=leeway
-                )
-            else:
-                log.warning("SUPABASE_JWT_SECRET not set — accepting JWT without verification.")
-                claims = jwt.decode(token, options={"verify_signature": False})
-        return claims.get("sub") or "dev-user"
-    except Exception as e:  # noqa: BLE001 - a bad token must not 500 the request
-        log.warning("JWT verification failed (%s); falling back to dev-user.", e)
-        return "dev-user"
+            log.error("Rejecting token: alg %r cannot be verified (is SUPABASE_JWT_SECRET set?)", alg)
+            raise HTTPException(status_code=401, detail="Your session could not be verified. Please sign in again.")
+    except HTTPException:
+        raise
+    except jwt.PyJWKClientConnectionError as e:
+        log.error("Could not reach the sign-in key server: %s", e)
+        raise HTTPException(status_code=503, detail="Sign-in could not be checked right now. Please try again shortly.")
+    except Exception as e:  # noqa: BLE001
+        log.warning("Rejecting invalid token: %s", e)
+        raise HTTPException(status_code=401, detail="Your session has expired. Please sign in again.")
+    sub = claims.get("sub")
+    if not sub:
+        raise HTTPException(status_code=401, detail="Your session could not be verified. Please sign in again.")
+    return sub
 
 
 class QueryBody(BaseModel):
     question: str
     conversation_id: str | None = None
     session_id: str | None = None
+    party_role: str | None = None
 
 
 class FeedbackBody(BaseModel):
@@ -201,7 +213,6 @@ class CaseBody(BaseModel):
 
 
 class VoiceCallBody(BaseModel):
-
     question: str
     summary: str
     citations: list[str] = []
@@ -231,7 +242,9 @@ async def doc_analyze_route(
         raise HTTPException(status_code=413, detail=f"File too large (max {mb} MB).")
 
     try:
-        text, extract_meta = doc_extract_mod.extract_text(file.filename or "", data)
+        text, extract_meta = await run_in_threadpool(
+            doc_extract_mod.extract_text, file.filename or "", data
+        )
     except doc_extract_mod.ExtractionError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -242,7 +255,7 @@ async def doc_analyze_route(
             "make sure the document is clear and well-lit.",
         )
 
-    analysis = doc_analyze_mod.analyze(text)
+    analysis = await run_in_threadpool(doc_analyze_mod.analyze, text)
     doc_id = doc_store_mod.put(file.filename or "document", text, analysis)
     filename = file.filename or "document"
     response = {
@@ -250,6 +263,7 @@ async def doc_analyze_route(
         "filename": filename,
         "char_count": len(text),
         "ocr": extract_meta.get("ocr", False),
+        "ocr_quality": extract_meta.get("ocr_quality"),
         **analysis,
         "disclaimer": s.disclaimer,
     }
@@ -376,21 +390,21 @@ def retrieve_only(body: QueryBody) -> dict:
     return {
         "reformulated_query": reformulated,
         "max_similarity": round(result.max_similarity, 4),
+        "max_rerank": None if result.max_rerank is None else round(result.max_rerank, 4),
+        "weak_retrieval": result.weak,
         "precedent_vote": ensemble_mod.precedent_vote(result),
         "chunks": [c.to_dict() for c in result.chunks],
     }
 
 
-def compute_legal_prediction(question: str) -> tuple[dict, dict]:
-    """Core legal-prediction pipeline with NO cache / DB / auth side effects.
+def _top_of(pool: "retrieval_mod.RetrievalResult", k: int) -> "retrieval_mod.RetrievalResult":
+    chunks = pool.chunks[:k]
+    return retrieval_mod.RetrievalResult(
+        chunks=chunks, max_similarity=max((c.similarity_score for c in chunks), default=0.0)
+    )
 
-    Runs reformulate -> retrieve -> precedent vote + classifier ->
-    predict_validated -> verify -> ensemble.combine -> confidence reconcile ->
-    coherence guard, and returns ``(response_without_ids, prediction)``. The
-    /api/query route wraps this with caching and persistence; the consistency
-    eval harness calls it directly so it exercises the identical logic. Raises
-    FileNotFoundError if the retrieval index is unavailable.
-    """
+
+def compute_legal_prediction(question: str, party_role: str | None = None) -> tuple[dict, dict]:
     s = get_settings()
     log.info("Legal prediction pipeline start (parallel=%s)", s.parallel_signals)
 
@@ -398,19 +412,22 @@ def compute_legal_prediction(question: str) -> tuple[dict, dict]:
         reformulated = reformulate_mod.reformulate(question)
 
     clf_text = f"{question}\n\n{reformulated}".strip()
+    pool_k = max(s.top_k, s.standing_pool_k)
     if s.parallel_signals:
         with log_stage(log, "retrieve+classifier (parallel)") as st:
             out = parallel.run_parallel(
                 {
-                    "retrieve": lambda: retrieval_mod.retrieve(reformulated, question),
+                    "retrieve": lambda: retrieval_mod.retrieve(reformulated, question, top_k=pool_k),
                     "classifier": lambda: classifier_mod.predict_win(clf_text),
                 }
             )
-            result, clf = out["retrieve"], out["classifier"]
+            pool, clf = out["retrieve"], out["classifier"]
+            result = _top_of(pool, s.top_k)
             st["chunks"] = len(result.chunks)
     else:
         with log_stage(log, "retrieve") as st:
-            result = retrieval_mod.retrieve(reformulated, question)
+            pool = retrieval_mod.retrieve(reformulated, question, top_k=pool_k)
+            result = _top_of(pool, s.top_k)
             st["chunks"] = len(result.chunks)
         with log_stage(log, "classifier"):
             clf = classifier_mod.predict_win(clf_text)
@@ -420,12 +437,35 @@ def compute_legal_prediction(question: str) -> tuple[dict, dict]:
 
     with log_stage(log, "predict_validated"):
         prediction, validation = predict_mod.predict_validated(
-            reformulated, question, result, precedent=precedent, classifier=clf
+            reformulated,
+            question,
+            result,
+            precedent=precedent,
+            classifier=clf,
+            party_role=party_role,
         )
     prediction["_model_version"] = predict_mod.MODEL_VERSION
+    vstatus = validation.get("status") or "unverified"
+    sources_only = vstatus == "unverified" and s.validation_fail_closed
 
     with log_stage(log, "verify"):
         prediction = verify_mod.verify(prediction, result)
+    if prediction["verification"].get("hedged") and vstatus == "verified":
+        vstatus = "caution"
+        validation = {
+            **validation,
+            "status": "caution",
+            "status_reason": prediction["verification"].get("hedge_reason") or "issues_remain",
+            "flagged": [
+                "The analysis did not rely on any retrieved judgment, so its conclusions could not be checked against case law."
+                if prediction["verification"].get("hedge_reason") == "no_citations"
+                else "No closely matching judgments were found, so the analysis could not be checked against case law."
+            ],
+        }
+
+    if vstatus == "caution" and prediction.get("confidence") == "high":
+        prediction["confidence"] = "medium"
+        validation = {**validation, "confidence_capped_to": "medium"}
 
     with log_stage(log, "ensemble.combine") as st:
         combined = ensemble_mod.combine(
@@ -474,13 +514,24 @@ def compute_legal_prediction(question: str) -> tuple[dict, dict]:
                 "as genuinely uncertain."
             )
 
+    with log_stage(log, "ensemble.standing") as st:
+        standing = ensemble_mod.standing(
+            pool=pool,
+            question=question,
+            party_role=party_role,
+            classifier=clf,
+            llm_outcome=prediction["likely_outcome"],
+            hedged=bool(_hedged) or vstatus == "unverified",
+        )
+        st["lean"] = standing["lean"]
+        st["analogues"] = standing["counts"]["analogues"]
+
     response = {
         "category": "legal",
         "situation_summary": prediction["situation_summary"],
         "likely_outcome": prediction["likely_outcome"],
         "confidence": prediction["confidence"],
-        "win_probability": prediction_signals["final_win_probability"],
-        "win_label": prediction_signals["final_label"],
+        "standing": standing,
         "prediction_signals": prediction_signals,
         "reasoning": prediction["reasoning"],
         "key_factors": prediction.get("key_factors", []),
@@ -488,8 +539,22 @@ def compute_legal_prediction(question: str) -> tuple[dict, dict]:
         "cited_cases": prediction["cited_cases"],
         "verification": prediction["verification"],
         "validation": validation,
+        "verification_status": vstatus,
+        "sources_only": sources_only,
         "disclaimer": s.disclaimer,
     }
+    if sources_only:
+        response.update({
+            "situation_summary": "",
+            "likely_outcome": "Uncertain",
+            "confidence": "low",
+            "reasoning": "",
+            "key_factors": [],
+            "what_would_strengthen": [],
+            "cited_cases": [],
+            "sources": verify_mod.source_passages(result),
+            "notice": verify_mod.sources_only_notice(validation.get("status_reason")),
+        })
     return response, prediction
 
 
@@ -548,34 +613,42 @@ def query(body: QueryBody, user_id: str = Depends(get_user_id)) -> dict:
         )
         return gl
 
-    cache_key = _answer_cache_key(question)
+    cache_key = _answer_cache_key(question, body.party_role)
     cached = cache.get(cache_key)
     if cached:
+        case_id = db.persist_query(
+            user_id=user_id,
+            raw_text=question,
+            prediction={**cached, "_model_version": predict_mod.MODEL_VERSION},
+        )
+        response = {**cached, "case_id": case_id}
         conversation_id = db.record_turn(
             user_id=user_id,
             conversation_id=body.conversation_id,
             tool="predict",
             user_text=question,
-            assistant_text=cached.get("situation_summary", ""),
-            payload=cached,
+            assistant_text=response.get("situation_summary") or response.get("notice", ""),
+            payload=response,
+            case_id=case_id,
             session_id=body.session_id,
         )
-        return {**cached, "conversation_id": conversation_id}
+        return {**response, "conversation_id": conversation_id}
 
     try:
-        response, prediction = compute_legal_prediction(question)
+        response, prediction = compute_legal_prediction(question, party_role=body.party_role)
     except FileNotFoundError as e:
         raise HTTPException(status_code=503, detail=str(e))
 
     case_id = db.persist_query(user_id=user_id, raw_text=question, prediction=prediction)
+    if response.get("verification_status") != "unverified":
+        cache.set(cache_key, {k: v for k, v in response.items() if k != "case_id"})
     response["case_id"] = case_id
-    cache.set(cache_key, response)
     conversation_id = db.record_turn(
         user_id=user_id,
         conversation_id=body.conversation_id,
         tool="predict",
         user_text=question,
-        assistant_text=response["situation_summary"],
+        assistant_text=response["situation_summary"] or response.get("notice", ""),
         payload=response,
         case_id=case_id,
         session_id=body.session_id,

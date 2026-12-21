@@ -2,6 +2,9 @@
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 
+export const MATTER_STARTED = "legally:matter-started";
+export const MATTER_SAVED = "legally:matter-saved";
+
 
 
 
@@ -56,7 +59,6 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       const raw = localStorage.getItem(KEY);
       if (raw) next = JSON.parse(raw) as Persisted;
     } catch {
-      /* ignore corrupt/unavailable storage */
     }
     if (!next || !next.sessionId) {
       next = { sessionId: newId(), matter: null, conv: {} };
@@ -71,9 +73,17 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     try {
       localStorage.setItem(KEY, JSON.stringify(state));
     } catch {
-      /* ignore */
     }
   }, [state]);
+
+  const announced = useRef<string | null>(null);
+  useEffect(() => {
+    if (!loaded.current || !state.matter || announced.current === state.sessionId) return;
+    announced.current = state.sessionId;
+    window.dispatchEvent(
+      new CustomEvent(MATTER_STARTED, { detail: { sessionId: state.sessionId, title: state.matter } }),
+    );
+  }, [state.matter, state.sessionId]);
 
   const setSituation = useCallback((text: string) => {
     const situation = text.trim();
@@ -88,6 +98,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
 
   const commitConv = useCallback((tool: Tool, id: string | null | undefined) => {
     if (!id) return;
+    window.dispatchEvent(new CustomEvent(MATTER_SAVED, { detail: { tool } }));
     setState((s) => (s.conv[tool] === id ? s : { ...s, conv: { ...s.conv, [tool]: id } }));
   }, []);
 

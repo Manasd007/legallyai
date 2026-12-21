@@ -1,14 +1,11 @@
 "use client";
 
-import type { ComponentType, ReactNode } from "react";
-
-type IconType = ComponentType<{ className?: string }>;
+import type { ReactNode } from "react";
 
 
 export type IntroExample = { label: string; onClick: () => void };
 
 export function TabIntro({
-  icon: Icon,
   title,
   subtitle,
   composer,
@@ -17,7 +14,6 @@ export function TabIntro({
   onUseMatter,
   examples,
 }: {
-  icon: IconType;
   title: string;
   subtitle: string;
   composer: ReactNode;
@@ -27,49 +23,47 @@ export function TabIntro({
   examples?: IntroExample[];
 }) {
   return (
-    <div className="mx-auto w-full max-w-2xl px-1 pb-16 pt-[7vh] sm:pt-[11vh]">
+    <div className="mx-auto w-full max-w-2xl px-1 pb-16 pt-[8vh] sm:pt-[13vh]">
       <div className="flex flex-col items-center text-center">
-        <span className="grid h-12 w-12 place-items-center rounded border-2 border-ink bg-navy-900 text-gold-400 shadow-brutal-sm">
-          <Icon className="h-6 w-6" />
-        </span>
-        <h2 className="mt-5 font-serif text-3xl font-semibold tracking-tight text-ink sm:text-4xl">
+        <h2 className="font-serif text-4xl font-light tracking-[-0.02em] text-ink sm:text-[2.75rem]">
           {title}
         </h2>
-        <p className="mt-3 max-w-md text-sm leading-relaxed text-ink/60">{subtitle}</p>
+        <p className="mt-3 max-w-md text-[15px] leading-relaxed text-ink/55">{subtitle}</p>
       </div>
 
-      <div className="mt-7">{composer}</div>
+      <div className="mt-9">{composer}</div>
 
       {notice}
 
       {matter && onUseMatter && (
         <button
           onClick={onUseMatter}
-          className="mt-4 block w-full rounded border-2 border-gold-500/60 bg-gold-400/10 px-4 py-3 text-left text-sm transition hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-brutal-gold"
+          className="group mt-3 flex w-full items-center gap-3 rounded-xl bg-gold-400/[0.09] px-4 py-3 text-left text-sm transition-colors hover:bg-gold-400/[0.14]"
         >
-          <span className="block font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-gold-700">
-            Continue your matter
+          <span className="min-w-0 flex-1">
+            <span className="block text-xs font-medium text-gold-700">
+              Continue active matter
+            </span>
+            <span className="mt-0.5 line-clamp-1 text-ink/70">{matter}</span>
           </span>
-          <span className="mt-0.5 line-clamp-2 text-ink/70">{matter}</span>
         </button>
       )}
 
       {examples && examples.length > 0 && (
-        <div className="mt-6">
-          <p className="mb-2.5 text-center font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-ink/40">
-            Try an example
-          </p>
-          <div className="flex flex-wrap justify-center gap-2">
+        <div className="mt-8">
+          <p className="mb-1 px-3 text-xs text-ink/40">Try an example</p>
+          <ul>
             {examples.map((ex) => (
-              <button
-                key={ex.label}
-                onClick={ex.onClick}
-                className="rounded border-2 border-ink/25 bg-surface/50 px-3.5 py-1.5 text-left text-xs text-ink/65 backdrop-blur-sm transition hover:border-ink hover:text-ink"
-              >
-                {ex.label}
-              </button>
+              <li key={ex.label}>
+                <button
+                  onClick={ex.onClick}
+                  className="group flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm text-ink/60 transition-colors hover:bg-ink/[0.04] hover:text-ink"
+                >
+                  <span className="min-w-0 flex-1 truncate">{ex.label}</span>
+                </button>
+              </li>
             ))}
-          </div>
+          </ul>
         </div>
       )}
     </div>

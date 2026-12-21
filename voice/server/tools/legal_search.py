@@ -56,7 +56,7 @@ async def legal_search(query: str) -> dict[str, Any]:
         latency_ms = int((time.perf_counter() - started) * 1000)
         log.warning("legal_search timeout after %dms for query=%r", latency_ms, query)
         return {"ok": False, "error": "timeout", "latency_ms": latency_ms}
-    except Exception as e:  # noqa: BLE001 — any failure becomes a spoken recovery
+    except Exception as e:  # noqa: BLE001
         latency_ms = int((time.perf_counter() - started) * 1000)
         log.warning("legal_search failed after %dms: %s", latency_ms, e)
         return {"ok": False, "error": "unavailable", "latency_ms": latency_ms}
@@ -67,7 +67,9 @@ async def legal_search(query: str) -> dict[str, Any]:
     result = {
         "ok": True,
         "cases": [_compact_chunk(c, s.rag_excerpt_chars) for c in chunks],
-        "weak_retrieval": max_sim < s.rag_weak_similarity,
+        "weak_retrieval": (
+            bool(data["weak_retrieval"]) if "weak_retrieval" in data else max_sim < s.rag_weak_similarity
+        ),
         "max_similarity": max_sim,
         "latency_ms": latency_ms,
     }

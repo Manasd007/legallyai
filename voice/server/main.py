@@ -106,7 +106,7 @@ async def events(websocket: WebSocket, session_id: str) -> None:
             await websocket.send_text(payload)
     except WebSocketDisconnect:
         pass
-    except Exception:  # noqa: BLE001 — a UI socket must never take the server down
+    except Exception:  # noqa: BLE001
         log.debug("events socket closed abnormally for %s", session_id)
     finally:
         bus.unsubscribe(session_id, queue)

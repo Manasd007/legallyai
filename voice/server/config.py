@@ -16,7 +16,9 @@ class Settings(BaseSettings):
     deepgram_api_key: str = ""
     groq_api_key: str = ""
 
-    groq_model: str = "llama-3.3-70b-versatile"
+    groq_model: str = "openai/gpt-oss-20b"
+    groq_reasoning_effort: str = "low"
+    summary_model: str = "openai/gpt-oss-120b"
     llm_temperature: float = 0.6
     stt_model: str = "nova-3"
     stt_language: str = "multi"

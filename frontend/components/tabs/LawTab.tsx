@@ -1,10 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ArrowIcon, BookIcon, ScalesIcon } from "@/components/ui";
-import { BrandLoader } from "@/components/BrandLoader";
+import { ScalesIcon } from "@/components/ui";
+import { AgentProgress, ResultSkeleton, STAGES } from "@/components/Progress";
 import { useSession } from "@/components/session";
-import { FadeUp } from "@/components/motion";
+import { FadeUp, MaskReveal } from "@/components/motion";
 import { CopyButton } from "@/components/CopyButton";
 import { postJson } from "@/components/api";
 import { TabIntro } from "@/components/tabs/TabIntro";
@@ -83,18 +83,17 @@ export function LawTab({ initialMessages }: { initialMessages?: StoredMessage[] 
   }
 
   const inputCard = (
-    <div className="card p-0">
+    <div className="composer">
       <textarea
-        className="w-full resize-none rounded-t-lg border-0 bg-transparent p-5 text-sm leading-relaxed text-ink outline-none placeholder:text-ink/40"
+        className="block w-full resize-none border-0 bg-transparent px-4 pb-1 pt-4 text-[15px] leading-relaxed text-ink outline-none placeholder:text-ink/35"
         rows={2}
         placeholder="e.g. A cheque I received for Rs 5 lakh bounced due to insufficient funds…"
         value={question}
         onChange={(e) => setQuestion(e.target.value)}
       />
-      <div className="flex items-center justify-end gap-3 border-t-2 border-ink/15 px-5 py-3">
-        <button className="btn-primary" onClick={submit} disabled={loading || !question.trim()}>
-          {loading ? "Finding…" : "Find the law"}
-          {!loading && <ArrowIcon />}
+      <div className="flex items-center justify-end gap-3 px-2 pb-2">
+        <button className="btn-primary rounded-full px-4 py-2" onClick={submit} disabled={loading || !question.trim()}>
+          {loading ? "Identifying…" : "Identify provisions"}
         </button>
       </div>
     </div>
@@ -103,13 +102,12 @@ export function LawTab({ initialMessages }: { initialMessages?: StoredMessage[] 
   if (!res && !loading) {
     return (
       <TabIntro
-        icon={BookIcon}
-        title="Find the law"
-        subtitle="Describe your situation and we'll point you to the Indian laws that apply, what each one means, and the Supreme Court cases behind them."
+        title="Statute Finder"
+        subtitle="Describe a set of facts to identify the governing Acts and sections, what each provides, and the Supreme Court judgments that apply them."
         composer={inputCard}
         notice={
           error ? (
-            <p className="mt-4 rounded border-2 border-red-400 bg-red-50 px-4 py-3 text-sm text-red-700">
+            <p className="mt-4 rounded-lg border border-red-400/25 bg-red-500/[0.06] px-4 py-3 text-sm text-red-700 dark:text-red-300">
               {error}
             </p>
           ) : undefined
@@ -124,15 +122,16 @@ export function LawTab({ initialMessages }: { initialMessages?: StoredMessage[] 
       {inputCard}
 
       {loading && (
-        <div className="mt-8 card flex justify-center py-14">
-          <BrandLoader label="Finding the law…" sub="Identifying the governing Acts and sections" />
+        <div className="mt-8">
+          <AgentProgress stages={STAGES.statutes} />
+          <ResultSkeleton />
         </div>
       )}
 
       {res && (
         <FadeUp className="mt-8 space-y-5">
           <div className="flex items-center justify-between">
-            <span className="font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-ink/45">
+            <span className="text-xs font-medium text-ink/45">
               {res.statutes.length} law{res.statutes.length === 1 ? "" : "s"} that may apply
             </span>
             {res.statutes.length > 0 && (
@@ -149,62 +148,59 @@ export function LawTab({ initialMessages }: { initialMessages?: StoredMessage[] 
           </div>
           {res.situation_summary && (
             <div className="card">
-              <div className="font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-ink/50">
-                In short
+              <div className="text-xs font-medium text-ink/50">
+                Summary
               </div>
               <p className="mt-2 text-sm leading-relaxed text-ink/75">{res.situation_summary}</p>
             </div>
           )}
 
           {res.statutes.length > 0 ? (
-            <div className="space-y-3">
+            <div className="divide-y divide-ink/10 border-y border-ink/10">
               {res.statutes.map((s, i) => (
-                <div key={i} className="card">
-                  <div className="flex items-start gap-3">
-                    <span className="mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded border-2 border-ink bg-navy-900 text-gold-400 shadow-brutal-sm">
-                      <BookIcon className="h-5 w-5" />
-                    </span>
+                <MaskReveal key={i} delay={0.08 + Math.min(i, 6) * 0.07} className="py-5">
+                  <div>
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-baseline gap-x-2">
                         <span className="font-serif text-lg font-semibold text-ink">{s.act}</span>
                         {s.section && (
-                          <span className="rounded border-2 border-gold-500/40 bg-gold-400/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-gold-700">
+                          <span className="rounded-lg bg-gold-400/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-gold-700">
                             {s.section}
                           </span>
                         )}
                       </div>
                       <p className="mt-2 text-sm leading-relaxed text-ink/75">{s.what_it_governs}</p>
                       {s.relevance && (
-                        <p className="mt-2 border-l-2 border-gold-400 pl-3 text-sm text-ink/65">
-                          <span className="font-medium text-ink/80">Why it applies:</span> {s.relevance}
+                        <p className="mt-2 text-sm text-ink/65">
+                          <span className="font-medium text-ink/80">Relevance:</span> {s.relevance}
                         </p>
                       )}
                     </div>
                   </div>
-                </div>
+                </MaskReveal>
               ))}
             </div>
           ) : (
             <div className="card text-sm text-ink/70">
-              We couldn&apos;t pin down a clear law for this from the cases we matched. Try adding
-              more detail about what happened, the more specific you are, the better.
+              No governing provision could be identified from the matched judgments. Add more detail
+              about the facts; specific facts produce more precise results.
             </div>
           )}
 
           {res.note && (
-            <p className="rounded border-2 border-ink/15 bg-ink/[0.04] p-3 text-xs leading-relaxed text-ink/60">{res.note}</p>
+            <p className="rounded-lg bg-ink/[0.04] p-3 text-xs leading-relaxed text-ink/60">{res.note}</p>
           )}
 
           {res.related_cases.length > 0 && (
             <div className="card">
               <h2 className="flex items-center gap-2 font-serif text-lg font-semibold text-ink">
-                <ScalesIcon className="h-5 w-5 text-gold-600" /> Real cases that used these laws
+                <ScalesIcon className="h-5 w-5 text-gold-600" /> Related judgments
               </h2>
               <ul className="mt-3 space-y-2">
                 {res.related_cases.map((c, i) => (
                   <li
                     key={i}
-                    className="flex items-center justify-between gap-3 rounded border-2 border-ink/20 bg-surface/50 px-4 py-2.5 text-sm backdrop-blur-sm transition hover:border-ink"
+                    className="flex items-center justify-between gap-3 rounded-lg px-3 py-2.5 text-sm transition hover:bg-ink/[0.04]"
                   >
                     <div className="min-w-0">
                       <div className="truncate font-medium text-ink">{c.case_name}</div>
