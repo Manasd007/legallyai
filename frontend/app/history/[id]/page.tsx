@@ -58,8 +58,7 @@ export default function HistoryThread() {
           <>
             <div className="flex flex-wrap items-end justify-between gap-3">
               <div>
-                <span className="eyebrow"><span className="h-px w-6 bg-gold-500" />Saved session</span>
-                <h1 className="mt-3 font-serif text-2xl font-semibold tracking-tight text-ink sm:text-3xl">
+                <h1 className="font-serif text-3xl font-light tracking-[-0.02em] text-ink sm:text-4xl">
                   {thread.conversation.title || "Conversation"}
                 </h1>
                 <p className="mt-1 text-xs text-ink/50">
@@ -90,7 +89,7 @@ function ThreadMessage({ msg }: { msg: Message }) {
   if (msg.role === "user") {
     return (
       <div className="flex justify-end">
-        <div className="max-w-[85%] whitespace-pre-wrap rounded border-2 border-ink bg-navy-900 px-4 py-2.5 text-sm leading-relaxed text-cream shadow-brutal-sm">
+        <div className="max-w-[85%] whitespace-pre-wrap rounded-xl bg-ink/[0.06] px-4 py-2.5 text-sm leading-relaxed text-ink">
           {msg.content}
         </div>
       </div>
@@ -99,7 +98,7 @@ function ThreadMessage({ msg }: { msg: Message }) {
   return (
     <div className="flex justify-start">
       <div className="max-w-[92%] space-y-3">
-        <div className="whitespace-pre-wrap rounded border-2 border-ink bg-surface/65 px-4 py-3 text-sm leading-relaxed text-ink/85 backdrop-blur-md">
+        <div className="whitespace-pre-wrap rounded-lg border border-ink/[0.07] bg-surface px-4 py-3 text-sm leading-relaxed text-ink/85">
           {msg.content || "No content"}
         </div>
         {msg.payload && <PredictionSummary payload={msg.payload} />}
@@ -109,46 +108,66 @@ function ThreadMessage({ msg }: { msg: Message }) {
 }
 
 function PredictionSummary({ payload }: { payload: any }) {
-  const outcome = payload.likely_outcome;
-  const winProb = payload.win_probability;
-  const confidence = payload.confidence;
-  const cited = payload.cited_cases as Array<{ case_name?: string; citation?: string }> | undefined;
+  const outcome = payload.standing ? undefined : payload.likely_outcome;
+  const LEAN_WORDS: Record<string, string> = {
+    favourable: "Favourable",
+    unfavourable: "Unfavourable",
+    mixed: "Mixed",
+    unclear: "Inconclusive",
+  };
+  const lean: string | undefined = payload.standing?.lean ? LEAN_WORDS[payload.standing.lean] : undefined;
+  const sourcesOnly = !!payload.sources_only;
+  const confidence = sourcesOnly ? undefined : payload.confidence;
+  const CHECK_WORDS: Record<string, string> = {
+    verified: "Verified",
+    caution: "Partially verified",
+    unverified: sourcesOnly ? "Unverified, sources only" : "Unverified",
+  };
+  const check: string | undefined = CHECK_WORDS[payload.verification_status as string];
+  const cited = (
+    payload.cited_cases?.length ? payload.cited_cases : payload.sources
+  ) as Array<{ case_name?: string; citation?: string }> | undefined;
   const statutes = payload.statutes as Array<{ act?: string; section?: string }> | undefined;
 
-  const hasStats = outcome || typeof winProb === "number" || confidence;
+  const hasStats = outcome || lean || confidence || check;
   if (!hasStats && !cited?.length && !statutes?.length) return null;
 
   return (
-    <div className="rounded border-2 border-ink bg-surface/45 px-4 py-3 text-sm backdrop-blur-md">
+    <div className="rounded-lg border border-ink/[0.07] bg-surface px-4 py-3 text-sm">
       {hasStats && (
         <div className="flex flex-wrap gap-x-5 gap-y-1 text-ink/75">
           {outcome && (
             <span><span className="text-ink/45">Outcome:</span> <span className="font-semibold">{outcome}</span></span>
           )}
-          {typeof winProb === "number" && (
-            <span><span className="text-ink/45">Win likelihood:</span> <span className="font-semibold">{Math.round(winProb * 100)}%</span></span>
+          {lean && (
+            <span><span className="text-ink/45">Outlook:</span> <span className="font-semibold">{lean}</span></span>
           )}
           {confidence && (
             <span><span className="text-ink/45">Confidence:</span> <span className="font-semibold capitalize">{confidence}</span></span>
+          )}
+          {check && (
+            <span><span className="text-ink/45">Verification:</span> <span className="font-semibold">{check}</span></span>
           )}
         </div>
       )}
       {statutes?.length ? (
         <div className="mt-2 text-xs text-ink/60">
-          <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-ink/40">Statutes</span>
+          <span className="text-xs font-medium text-ink/40">Statutes</span>
           <ul className="mt-1 space-y-0.5">
             {statutes.map((s, i) => (
-              <li key={i}>{[s.act, s.section].filter(Boolean).join(" · ")}</li>
+              <li key={i}>{[s.act, s.section].filter(Boolean).join(", ")}</li>
             ))}
           </ul>
         </div>
       ) : null}
       {cited?.length ? (
         <div className="mt-2 text-xs text-ink/60">
-          <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-ink/40">Cases relied on</span>
+          <span className="text-xs font-medium text-ink/40">
+            {sourcesOnly ? "Relevant judgments" : "Authorities cited"}
+          </span>
           <ul className="mt-1 space-y-0.5">
             {cited.map((c, i) => (
-              <li key={i}>{c.case_name}{c.citation ? ` · ${c.citation}` : ""}</li>
+              <li key={i}>{c.case_name}{c.citation ? `, ${c.citation}` : ""}</li>
             ))}
           </ul>
         </div>

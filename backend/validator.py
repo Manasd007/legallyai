@@ -6,7 +6,7 @@ import re
 from typing import Literal, TypedDict
 
 from config import get_settings, load_prompt
-from ensemble import llm_outcome_to_label, outcome_to_label
+from ensemble import CLASSIFIER_NO_LEAN_MARGIN, llm_outcome_to_label, outcome_to_label
 from llm import complete
 from retrieval import RetrievalResult
 
@@ -19,7 +19,13 @@ _CONF_RANK = {"low": 0, "medium": 1, "high": 2}
 _DECISIVE_ROLES = {"ratio", "holding", "issues"}
 
 _WIN_WORDS = ("allow", "set aside", "set-aside", "grant", "quash", "reinstat", "in favour of the appell", "in favour of the petition")
-_LOSE_WORDS = ("dismiss", "reject", "upheld the dismissal", "against the appell", "against the petition", "denied relief")
+_LOSE_WORDS = ("against the appell", "against the petition", "denied relief")
+_PLEA = r"(?:appeals?|petitions?|writs?|suits?|claims?|pleas?|applications?|slps?|challenges?|revisions?|complaints?)"
+_LOSE_RE = re.compile(
+    rf"\b{_PLEA}\b[^.;]{{0,30}}?\b(?:dismissed|rejected)\b"
+    rf"|\b(?:dismiss(?:ed|ing)?|reject(?:ed|ing)?)\s+(?:the\s+|his\s+|her\s+|their\s+|its\s+)?(?:\w+\s+){{0,2}}{_PLEA}\b"
+    rf"|\bupheld\s+the\s+(?:dismissal|rejection)\s+of\s+(?:the\s+)?{_PLEA}\b"
+)
 
 
 class Critique(TypedDict):
@@ -30,9 +36,12 @@ class Critique(TypedDict):
     feedback: str
     checks: dict
     ok: bool
+    hard_issues: list[str]
+    grounding_issues: list[str]
+    skipped: str | None
 
 
-def _pass(ok: bool = True) -> Critique:
+def _pass(ok: bool = True, skipped: str | None = None) -> Critique:
     return {
         "verdict": "pass",
         "issues": [],
@@ -41,13 +50,16 @@ def _pass(ok: bool = True) -> Critique:
         "feedback": "",
         "checks": {},
         "ok": ok,
+        "hard_issues": [],
+        "grounding_issues": [],
+        "skipped": skipped,
     }
 
 
 def _claimed_direction(text: str) -> int | None:
     t = (text or "").lower()
     win = any(w in t for w in _WIN_WORDS)
-    lose = any(w in t for w in _LOSE_WORDS)
+    lose = any(w in t for w in _LOSE_WORDS) or bool(_LOSE_RE.search(t))
     if win and not lose:
         return 1
     if lose and not win:
@@ -113,9 +125,10 @@ def check_ensemble_coherence(
                 f"precedents lean {'applicant-wins' if prec_label else 'applicant-loses'}, "
                 f"opposite the model's {llm_outcome}"
             )
-    if classifier and classifier.get("available") and classifier.get("win_probability") is not None:
+    clf_p = classifier.get("win_probability") if classifier and classifier.get("available") else None
+    if clf_p is not None and abs(float(clf_p) - 0.5) >= CLASSIFIER_NO_LEAN_MARGIN:
         signals += 1
-        clf_label = 1 if float(classifier["win_probability"]) >= 0.5 else 0
+        clf_label = 1 if float(clf_p) >= 0.5 else 0
         if clf_label != llm:
             conflicts.append(
                 f"the trained classifier leans {'applicant-wins' if clf_label else 'applicant-loses'}, "
@@ -174,8 +187,10 @@ def _findings_block(det: dict) -> str:
 
 
 def _llm_critique(question: str, context_block: str, draft: str, det: dict) -> Critique:
-    if not get_settings().validation_enabled or not (draft or "").strip():
-        return _pass()
+    if not get_settings().validation_enabled:
+        return _pass(ok=False, skipped="check_disabled")
+    if not (draft or "").strip():
+        return _pass(ok=False, skipped="no_answer")
     user = (
         f"QUESTION:\n{question}\n\n"
         f"RETRIEVED CASES (the only permissible basis):\n{context_block}\n\n"
@@ -212,13 +227,16 @@ def _llm_critique(question: str, context_block: str, draft: str, det: dict) -> C
             "feedback": _clean(str(data.get("feedback", "")).strip()),
             "checks": {},
             "ok": True,
+            "hard_issues": [],
+            "grounding_issues": [],
+            "skipped": None,
         }
     except json.JSONDecodeError as e:
-        log.warning("Validator invalid JSON; passing draft: %s", e)
-        return _pass(ok=False)
-    except Exception as e:  # noqa: BLE001 - a flaky critic must never block the answer
-        log.warning("Validator call failed; passing draft: %s", e)
-        return _pass(ok=False)
+        log.warning("Validator invalid JSON; answer is unverified: %s", e)
+        return _pass(ok=False, skipped="check_failed")
+    except Exception as e:  # noqa: BLE001
+        log.warning("Validator call failed; answer is unverified: %s", e)
+        return _pass(ok=False, skipped="check_failed")
 
 
 def review(
@@ -248,6 +266,7 @@ def review(
                 f"{m['case_name']} is described as {m['described_as']} but was recorded "
                 f"as '{m['recorded_outcome']}'."
             )
+    grounding_issues = list(hard_issues)
     ec = det.get("ensemble_coherence", {})
     if ec.get("conflicts"):
         hard_issues.extend(ec["conflicts"])
@@ -257,6 +276,8 @@ def review(
 
     crit = _llm_critique(question, context_block, draft, det)
     crit["checks"] = det
+    crit["hard_issues"] = list(hard_issues)
+    crit["grounding_issues"] = grounding_issues
 
     if hard_issues:
         crit["issues"] = hard_issues + crit["issues"]
@@ -270,19 +291,23 @@ def review(
     return crit
 
 
-def critique(*, question: str, context_block: str, draft: str) -> Critique:
-    return review(
-        question=question,
-        context_block=context_block,
-        draft=draft,
-        result=RetrievalResult(),
-    )
+def verification_status(c: Critique | None) -> dict:
+    if not c or not c.get("ok"):
+        return {"status": "unverified", "reason": (c or {}).get("skipped") or "check_failed", "flagged": []}
+    flagged = list(c.get("grounding_issues") or []) + list(c.get("unsupported_claims") or [])
+    if flagged:
+        return {"status": "caution", "reason": "issues_remain", "flagged": flagged[:5]}
+    return {"status": "verified", "reason": None, "flagged": []}
 
 
 def public_view(c: Critique) -> dict:
     checks = c.get("checks") or {}
+    vs = verification_status(c)
     return {
         "validated": True,
+        "status": vs["status"],
+        "status_reason": vs["reason"],
+        "flagged": vs["flagged"],
         "verdict": c["verdict"],
         "revised": False,
         "issue_count": len(c["issues"]),

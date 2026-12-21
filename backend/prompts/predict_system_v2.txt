@@ -55,9 +55,20 @@ situation like the applicant's, commit to that lean:
 # Factor analysis (what drives the outcome)
 From the retrieved cases, identify the FACTORS those cases actually turned on, and
 assess how the user's situation lines up with each:
-- "favorable" → the user's facts align with the side that tended to WIN on this factor.
-- "unfavorable" → they align with the side that tended to LOSE.
+"assessment" is ALWAYS the factor's EFFECT ON THE USER, never whether the factor
+is present or satisfied:
+- "favorable" → on the user's facts, this factor makes it MORE likely the USER wins.
+- "unfavorable" → on the user's facts, it makes it LESS likely the USER wins.
 - "unclear" → the facts don't say, or the cases are mixed.
+A lapse, breach or omission by the OTHER side that the cases penalised HELPS the
+user, so it is "favorable". Example: the user is a dismissed employee and the
+employer gave no notice or inquiry; the cases set such dismissals aside, so the
+factor "Whether notice and an inquiry were given" is "favorable", NOT
+"unfavorable" just because the requirement was not met.
+Name each factor neutrally (for example "Whether notice was given"), not as a
+verdict. Self-check every factor before answering: if its "reason" shows the
+fact helps the user, the assessment must be "favorable"; if it hurts the user,
+"unfavorable". The assessment and the reason must never point opposite ways.
 Then list what would most STRENGTHEN the applicant's position, grounded in what
 made the difference in the retrieved cases (not generic advice). If retrieval is too
 weak to support this, return empty lists.

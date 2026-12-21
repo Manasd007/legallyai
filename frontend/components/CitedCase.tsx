@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { CaseModal } from "@/components/CaseModal";
+import { CaseModal, type OriginRect } from "@/components/CaseModal";
 
 type Source = {
  court?: string;
@@ -29,14 +29,14 @@ export type CaseLike = {
 
 function outcomeTone(outcome?: string): string {
  const o = (outcome || "").toLowerCase();
- if (o.includes("allow") || o.includes("grant")) return "bg-emerald-500/10 text-emerald-700";
- if (o.includes("dismiss") || o.includes("reject")) return "bg-red-500/10 text-red-600";
+ if (o.includes("allow") || o.includes("grant")) return "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300";
+ if (o.includes("dismiss") || o.includes("reject")) return "bg-red-500/10 text-red-600 dark:text-red-400";
  return "bg-ink/5 text-ink/60";
 }
 
 export function CitedCase({ c }: { c: CaseLike }) {
  const [open, setOpen] = useState(false);
- const [showFull, setShowFull] = useState(false);
+ const [showFull, setShowFull] = useState<OriginRect | null>(null);
  const src: Source = c.source ?? c;
  const excerpt = src.excerpt;
  const sim = c.source?.similarity ?? c.similarity;
@@ -46,17 +46,21 @@ export function CitedCase({ c }: { c: CaseLike }) {
  const highlightId = c.source?.chunk_id ?? c.chunk_id;
 
  return (
- <div className="rounded border-2 border-ink bg-surface/55 backdrop-blur-sm">
+ <div className="rounded-lg bg-surface/55">
  {showFull && (
  <CaseModal
  citation={c.citation}
  caseName={c.case_name}
  highlightId={highlightId}
- onClose={() => setShowFull(false)}
+ origin={showFull}
+ onClose={() => setShowFull(null)}
  />
  )}
  <button
- onClick={() => setShowFull(true)}
+ onClick={(e) => {
+ const card = (e.currentTarget.parentElement ?? e.currentTarget).getBoundingClientRect();
+ setShowFull({ top: card.top, left: card.left, width: card.width, height: card.height });
+ }}
  title="Open the full judgment with the cited passage highlighted"
  className="group flex w-full items-start justify-between gap-3 rounded-t px-4 py-3 text-left transition hover:bg-ink/[0.03]"
  >
@@ -70,7 +74,7 @@ export function CitedCase({ c }: { c: CaseLike }) {
  {sub && <div className="mt-0.5 pl-5 text-xs text-ink/50">{sub}</div>}
  {c.relevance && <div className="mt-1.5 pl-5 text-xs leading-relaxed text-ink/70">{c.relevance}</div>}
  <div className="mt-1.5 pl-5 text-[11px] font-medium text-gold-700 opacity-80 group-hover:opacity-100">
- Click to read the full judgment →
+ Read full judgment
  </div>
  </div>
  <div className="flex shrink-0 items-center gap-2">
@@ -86,12 +90,12 @@ export function CitedCase({ c }: { c: CaseLike }) {
  </button>
 
  {excerpt && (
- <div className="border-t-2 border-ink/15 px-4 py-2">
+ <div className="border-t border-ink/[0.07] px-4 py-2">
  <button
  onClick={() => setOpen((v) => !v)}
  className="inline-flex items-center gap-1 text-xs font-medium text-gold-700 transition hover:text-gold-600"
  >
- {open ? "Hide quick preview" : "Quick preview of cited passage"}
+ {open ? "Hide passage" : "Preview cited passage"}
  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
  strokeLinecap="round" strokeLinejoin="round"
  className={`h-3 w-3 transition-transform ${open ? "rotate-180" : ""}`} aria-hidden>
@@ -103,17 +107,17 @@ export function CitedCase({ c }: { c: CaseLike }) {
  <div className="mt-2 space-y-2">
  <div className="flex flex-wrap items-center gap-2">
  {role && (
- <span className="rounded border-2 border-ink/20 bg-ink/5 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-ink/60">
+ <span className="rounded-full bg-ink/5 px-2 py-0.5 font-mono text-[11px] font-medium text-ink/60">
  {role}
  </span>
  )}
  {outcome && (
- <span className={`rounded border-2 border-current px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-[0.08em] ${outcomeTone(outcome)}`}>
+ <span className={`rounded-full border-2 border-current px-2 py-0.5 font-mono text-[11px] font-medium ${outcomeTone(outcome)}`}>
  {outcome}
  </span>
  )}
  </div>
- <blockquote className="max-h-48 overflow-auto rounded border-l-4 border-gold-500 bg-ink/[0.03] px-3 py-2 text-xs leading-relaxed text-ink/70">
+ <blockquote className="max-h-48 overflow-auto rounded-lg bg-ink/[0.04] px-3 py-2 text-xs leading-relaxed text-ink/70">
  “{excerpt}”
  </blockquote>
  <p className="text-[11px] text-ink/40">
@@ -145,15 +149,15 @@ export function TrustBadge({ verified, fabricated }: { verified: number; fabrica
  const clean = fabricated === 0;
  return (
  <div
- className={`inline-flex items-center gap-2 rounded border-2 px-3 py-1.5 text-xs font-semibold ${
+ className={`inline-flex items-center gap-2 rounded-lg border-2 px-3 py-1.5 text-xs font-semibold ${
  clean
- ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-700"
+ ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
  : "border-gold-500/50 bg-gold-400/10 text-gold-700"
  }`}
  >
  <CheckBadge />
- {verified} citation{verified === 1 ? "" : "s"} verified against the corpus
- {fabricated > 0 ? ` · ${fabricated} unverified removed` : " · 0 fabricated"}
+ {verified} citation{verified === 1 ? "" : "s"} verified against the library
+ {fabricated > 0 ? `, ${fabricated} unverifiable removed` : ""}
  </div>
  );
 }

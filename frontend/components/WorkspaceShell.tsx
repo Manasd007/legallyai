@@ -25,6 +25,13 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
  }, [pathname]);
 
  useEffect(() => {
+ if (!open) return;
+ const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+ window.addEventListener("keydown", onKey);
+ return () => window.removeEventListener("keydown", onKey);
+ }, [open]);
+
+ useEffect(() => {
  try {
  setCollapsed(localStorage.getItem("ws-sidebar-collapsed") === "1");
  } catch {}
@@ -56,14 +63,14 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
 
  return (
  <div className="min-h-screen">
- <div className="sticky top-0 z-40 flex items-center justify-between border-b-2 border-ink bg-parchment/85 px-4 py-3 backdrop-blur-md lg:hidden">
+ <div className="sticky top-0 z-40 flex items-center justify-between border-b border-ink/[0.07] bg-parchment/85 px-4 py-3 backdrop-blur-md lg:hidden">
  <Logo withText textClassName="text-2xl" />
  <div className="flex items-center gap-2">
  <ThemeToggle />
  <button
  onClick={() => setOpen(true)}
  aria-label="Open workspace menu"
- className="grid h-9 w-9 place-items-center rounded border-2 border-ink bg-surface/60 text-ink/70"
+ className="grid h-9 w-9 place-items-center rounded-lg text-ink/60 transition hover:bg-ink/[0.05] hover:text-ink"
  >
  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
  strokeLinecap="round" className="h-5 w-5" aria-hidden>
@@ -74,7 +81,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
  </div>
 
  <aside
- className={`fixed inset-y-0 left-0 z-30 hidden w-72 flex-col border-r border-ink/10 bg-surface/70 backdrop-blur-md ${
+ className={`fixed inset-y-0 left-0 z-30 hidden w-72 flex-col bg-ink/[0.018] ${
  collapsed ? "lg:hidden" : "lg:flex"
  }`}
  >
@@ -86,7 +93,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
  onClick={toggleCollapsed}
  aria-label="Show sidebar"
  title="Show sidebar"
- className="fixed left-4 top-4 z-30 hidden h-9 w-9 place-items-center rounded-lg border border-ink/15 bg-surface/80 text-ink/70 shadow-sm backdrop-blur-md transition hover:text-ink lg:grid"
+ className="fixed left-4 top-4 z-30 hidden h-9 w-9 place-items-center rounded-lg text-ink/50 transition hover:bg-ink/[0.05] hover:text-ink lg:grid"
  >
  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
  strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4" aria-hidden>
@@ -98,7 +105,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
  {open && (
  <div className="fixed inset-0 z-50 lg:hidden">
  <div className="absolute inset-0 bg-ink/40 backdrop-blur-sm" onClick={() => setOpen(false)} />
- <aside data-lenis-prevent className="absolute inset-y-0 left-0 flex w-72 max-w-[85%] flex-col overflow-y-auto border-r-2 border-ink bg-parchment shadow-lift">
+ <aside data-lenis-prevent className="absolute inset-y-0 left-0 flex w-72 max-w-[85%] flex-col overflow-y-auto bg-parchment shadow-lift">
  <SidebarContent onNavigate={() => setOpen(false)} />
  </aside>
  </div>
@@ -137,7 +144,7 @@ function SidebarContent({
  onClick={onCollapse}
  aria-label="Hide sidebar"
  title="Hide sidebar"
- className="hidden h-8 w-8 place-items-center rounded-lg border border-transparent text-ink/45 transition hover:border-ink/15 hover:bg-ink/[0.05] hover:text-ink lg:grid"
+ className="hidden h-8 w-8 place-items-center rounded-lg text-ink/45 transition hover:bg-ink/[0.05] hover:text-ink lg:grid"
  >
  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
  strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4" aria-hidden>
@@ -153,7 +160,7 @@ function SidebarContent({
  <HistoryPanel onNavigate={onNavigate} />
 
  <div className="mt-auto flex flex-col gap-2">
- <AccountPanel onNavigate={onNavigate} />
+ <AccountPanel />
  <Link
  href="/"
  onClick={onNavigate}
@@ -175,14 +182,14 @@ function MatterPanel({ onNavigate }: { onNavigate?: () => void }) {
  const { matter, newSession, ready } = useSession();
 
  if (!ready) {
- return <div className="h-20 animate-pulse rounded border-2 border-ink/10 bg-ink/5" />;
+ return <div className="skeleton h-20 rounded-xl" />;
  }
 
  if (!matter) {
  return (
- <div className="rounded border-2 border-dashed border-ink/25 bg-surface/40 p-3.5 text-xs leading-relaxed text-ink/55">
- <div className="font-mono text-[11px] font-semibold uppercase tracking-[0.12em] text-ink/70">No matter yet</div>
- <p className="mt-1">Describe your situation in any tab and it will follow you across the session.</p>
+ <div className="px-1 text-xs leading-relaxed text-ink/50">
+ <div className="text-xs font-medium text-ink/55">No active matter</div>
+ <p className="mt-1">Enter the facts in any module. The matter carries across assessment, research and statutes.</p>
  </div>
  );
  }
@@ -194,16 +201,16 @@ function MatterPanel({ onNavigate }: { onNavigate?: () => void }) {
  }
 
  return (
- <div className="rounded border-2 border-gold-500/60 bg-gold-400/[0.08] p-3.5">
+ <div className="rounded-xl bg-gold-400/[0.09] p-3.5">
  <div className="flex items-center justify-between">
- <span className="font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-gold-700">
- Your matter
+ <span className="text-xs font-medium text-gold-700">
+ Active matter
  </span>
  <button
  onClick={reset}
  className="text-[11px] font-medium text-ink/45 transition hover:text-ink/80"
  >
- New
+ New matter
  </button>
  </div>
  <p className="mt-1.5 line-clamp-4 text-xs leading-relaxed text-ink/75">{matter}</p>

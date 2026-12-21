@@ -1,24 +1,3 @@
-"""Run-to-run consistency harness for the full legal-prediction pipeline.
-
-The user-facing complaint this measures: "the same question gives different
-answers each run." This runs the *whole* pipeline (reformulate -> retrieve ->
-predict_validated -> ensemble -> coherence guard) N times per question and
-reports how much the verdict, confidence, and win probability move.
-
-It calls ``main.compute_legal_prediction`` directly, so it bypasses the answer
-cache (which would make exact repeats trivially identical) and exercises the
-exact logic the /api/query route uses. Retrieval is pinned by the reformulation
-cache after the first run, so residual variance here is the reasoning layer's —
-which is what Phases 1-3 aimed to contain. Pass --clear-cache to also re-roll
-the reformulation each run and measure the full, uncached variance.
-
-Usage:
-    python eval_consistency.py                 # default questions, 3 runs each
-    python eval_consistency.py --runs 5
-    python eval_consistency.py --questions my_questions.txt
-    python eval_consistency.py --clear-cache   # measure variance incl. reformulation
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -42,18 +21,23 @@ def _one_run(question: str) -> dict:
     import main as main_mod
 
     resp, _ = main_mod.compute_legal_prediction(question)
+    sig = resp.get("prediction_signals") or {}
+    lean = (resp.get("standing") or {}).get("lean")
     return {
         "outcome": resp.get("likely_outcome"),
         "confidence": resp.get("confidence"),
-        "win_probability": resp.get("win_probability"),
-        "win_label": resp.get("win_label"),
-        "abstained": resp.get("win_probability") is None,
+        "lean": lean,
+        "win_probability": sig.get("final_win_probability"),
+        "win_label": sig.get("final_label"),
+        "abstained": lean in (None, "unclear"),
+        "status": resp.get("verification_status"),
     }
 
 
 def _summarize(question: str, runs: list[dict]) -> dict:
     outcomes = [r["outcome"] for r in runs]
     confs = [r["confidence"] for r in runs]
+    leans = [r["lean"] for r in runs]
     probs = [r["win_probability"] for r in runs if r["win_probability"] is not None]
     abstains = [r["abstained"] for r in runs]
 
@@ -69,6 +53,9 @@ def _summarize(question: str, runs: list[dict]) -> dict:
         "n_runs": len(runs),
         "outcomes": outcomes,
         "confidences": confs,
+        "leans": leans,
+        "lean_stable": len(set(leans)) == 1,
+        "statuses": [r.get("status") for r in runs],
         "probs": probs,
         "modal_outcome": modal_outcome,
         "modal_agreement": modal_n / len(runs),
@@ -108,15 +95,17 @@ def _report(summaries: list[dict]) -> None:
             f"{s['modal_agreement']*100:.0f}% of runs, {flips} flip(s))"
         )
         print(f"   confidence={s['confidences']}  {'STABLE' if s['conf_stable'] else 'VARIES'}")
+        print(f"   lean={s['leans']}  {'STABLE' if s['lean_stable'] else 'VARIES'}")
+        print(f"   check={s['statuses']}")
         if s["probs"]:
             print(
                 f"   win%={[round(p*100) for p in s['probs']]}  "
                 f"spread={s['prob_spread']*100:.0f}pts  std={s['prob_std']*100:.1f}pts"
             )
         else:
-            print("   win%=abstained on all runs")
+            print("   win%=abstained on all runs (internal figure, not shown to users)")
         if not s["abstain_stable"]:
-            print("   ! abstention INCONSISTENT (some runs showed a number, some did not)")
+            print("   ! abstention INCONSISTENT (some runs showed a lean, some said unclear)")
 
     if not summaries:
         print("(no scorable questions)")
@@ -126,6 +115,7 @@ def _report(summaries: list[dict]) -> None:
     outcome_stability = sum(s["outcome_stable"] for s in summaries) / n
     conf_stability = sum(s["conf_stable"] for s in summaries) / n
     abstain_stability = sum(s["abstain_stable"] for s in summaries) / n
+    lean_stability = sum(s["lean_stable"] for s in summaries) / n
     spreads = [s["prob_spread"] for s in summaries if s["probs"]]
     mean_spread = statistics.mean(spreads) if spreads else 0.0
 
@@ -133,8 +123,16 @@ def _report(summaries: list[dict]) -> None:
     print(f"  questions:                 {n}")
     print(f"  outcome stability:         {outcome_stability*100:.0f}%  (verdict identical across all runs)")
     print(f"  confidence stability:      {conf_stability*100:.0f}%")
-    print(f"  abstention stability:      {abstain_stability*100:.0f}%  (N/A-vs-number consistent)")
+    print(f"  lean stability:            {lean_stability*100:.0f}%  (Where-you-stand lean identical)")
+    print(f"  abstention stability:      {abstain_stability*100:.0f}%  (unclear-vs-lean consistent)")
     print(f"  mean win% spread:          {mean_spread*100:.0f} pts  (across runs, where a number was shown)")
+    all_status = Counter(st for s in summaries for st in s["statuses"])
+    total = sum(all_status.values()) or 1
+    print(
+        "  answer check:              "
+        + ", ".join(f"{k} {v*100/total:.0f}%" for k, v in all_status.most_common())
+        + "  (unverified = shown as sources only)"
+    )
 
 
 def _load_questions(path: str | None) -> list[str]:

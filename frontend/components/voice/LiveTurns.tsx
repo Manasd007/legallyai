@@ -26,8 +26,8 @@ export function LiveTurns({ turns }: { turns: Turn[] }) {
             <div
               className={`max-w-[85%] rounded border-2 px-4 py-2.5 text-sm leading-relaxed ${
                 you
-                  ? "border-ink bg-navy-900 text-cream shadow-brutal-sm"
-                  : "border-ink bg-surface/65 text-ink/85 backdrop-blur-md"
+                  ? "border-transparent bg-ink/[0.06] text-ink"
+                  : "border-ink/15 bg-surface/65 text-ink/85 backdrop-blur-md"
               }`}
             >
               {t.final}

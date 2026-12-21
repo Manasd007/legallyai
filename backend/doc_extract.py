@@ -37,8 +37,10 @@ def extract_text(filename: str, data: bytes) -> tuple[str, dict]:
     if _looks_like_image(name, data):
         import ocr
 
+        result = ocr.ocr_image(data, _mime_for(name))
         meta["ocr"] = True
-        return ocr.ocr_image(data, _mime_for(name)), meta
+        meta["ocr_quality"] = result.summary()
+        return result.text, meta
 
     if name.endswith(".pdf") or data[:5] == b"%PDF-":
         text = _pdf(data)
@@ -47,10 +49,11 @@ def extract_text(filename: str, data: bytes) -> tuple[str, dict]:
         if len(text.strip()) < get_settings().ocr_min_chars:
             import ocr
 
-            ocr_text = ocr.ocr_pdf(data)
-            if len(ocr_text.strip()) > len(text.strip()):
+            result = ocr.ocr_pdf(data)
+            if len(result.text.strip()) > len(text.strip()):
                 meta["ocr"] = True
-                return ocr_text, meta
+                meta["ocr_quality"] = result.summary()
+                return result.text, meta
         return text, meta
 
     if name.endswith(".docx") or data[:2] == b"PK":
@@ -76,7 +79,7 @@ def _pdf(data: bytes) -> str:
 
         with fitz.open(stream=data, filetype="pdf") as doc:
             return "\n".join(page.get_text() for page in doc).strip()
-    except Exception:  # noqa: BLE001 - fall back to pypdf
+    except Exception:  # noqa: BLE001
         try:
             from pypdf import PdfReader
 

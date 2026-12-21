@@ -1,7 +1,7 @@
 # Legally AI Voice — the voice service behind Legally AI
 
 Real-time voice legal assistant for India. Speak a legal question in Hindi /
-Hinglish / English; get a spoken answer grounded in 1,991 Indian Supreme Court
+Hinglish / English; get a spoken answer grounded in 2,000 Indian Supreme Court
 judgments (via the existing Legally AI RAG service), with citations mentioned
 naturally in speech and a full written summary after the call.
 

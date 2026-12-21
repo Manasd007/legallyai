@@ -92,7 +92,7 @@ AWS Open Data SC judgments                     Next.js frontend (Vercel)
   → artifacts pushed to HF Hub  ────────────►    artifacts pulled on startup
 ```
 
-- **Corpus:** 1,991 Indian Supreme Court judgments (2015–2024, CC-BY-4.0), chunked into
+- **Corpus:** 2,000 Indian Supreme Court judgments (2015–2024, CC-BY-4.0), chunked into
   88,988 role-tagged passages. Ratio/Holding segments are up-weighted - they carry the
   decided outcome.
 - **Artifacts on Hugging Face Hub**, version-pinned: the backend downloads the index and

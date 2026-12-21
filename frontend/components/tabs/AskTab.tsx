@@ -1,10 +1,13 @@
 "use client";
 
+import { MaskReveal } from "@/components/motion";
+import { AgentProgress, STAGES } from "@/components/Progress";
 import { useEffect, useRef, useState } from "react";
 import { Mic } from "lucide-react";
-import { ArrowIcon, ScalesIcon, ChatIcon } from "@/components/ui";
+import { ScalesIcon } from "@/components/ui";
 import { useSession } from "@/components/session";
 import { CitedCase as CitedCaseCard, TrustBadge } from "@/components/CitedCase";
+import { CheckChip, SourcesOnlyNotice, type CheckStatus } from "@/components/AnswerCheck";
 import { postJson } from "@/components/api";
 import { useVoiceSession, useVoiceEnabled, type CallResult } from "@/components/voice/useVoiceSession";
 import { VoiceBar } from "@/components/voice/VoiceBar";
@@ -22,6 +25,7 @@ type Cited = {
   similarity: number;
   segment_role?: string;
   excerpt?: string;
+  referenced?: boolean;
 };
 type Msg = {
   role: "user" | "assistant";
@@ -29,6 +33,8 @@ type Msg = {
   cases?: Cited[];
   weak?: boolean;
   caution?: boolean;
+  status?: CheckStatus;
+  sourcesOnly?: boolean;
 
   voiceCitations?: string[];
 };
@@ -50,6 +56,8 @@ function hydrate(messages: StoredMessage[]): Msg[] {
           cases: m.payload?.cited_cases,
           weak: m.payload?.weak_retrieval,
           caution: m.payload?.grounding_caution,
+          status: m.payload?.verification_status,
+          sourcesOnly: m.payload?.sources_only,
           voiceCitations: m.payload?.voice_citations,
         },
   );
@@ -85,6 +93,8 @@ export function AskTab({ initialMessages }: { initialMessages?: StoredMessage[] 
         cited_cases?: Cited[];
         weak_retrieval?: boolean;
         grounding_caution?: boolean;
+        verification_status?: CheckStatus;
+        sources_only?: boolean;
         conversation_id?: string;
       }>("/api/chat", attach("assistant", { question, history }));
       commitConv("assistant", data.conversation_id);
@@ -96,6 +106,8 @@ export function AskTab({ initialMessages }: { initialMessages?: StoredMessage[] 
           cases: data.cited_cases,
           weak: data.weak_retrieval,
           caution: data.grounding_caution,
+          status: data.verification_status,
+          sourcesOnly: data.sources_only,
         },
       ]);
     } catch (e) {
@@ -109,7 +121,7 @@ export function AskTab({ initialMessages }: { initialMessages?: StoredMessage[] 
   }
 
   async function absorbCall({ summary, citations, firstQuestion }: CallResult) {
-    const question = firstQuestion || "Voice consultation";
+    const question = firstQuestion || "Voice session";
     if (messages.length === 0) setSituation(question);
     setMessages((m) => [
       ...m,
@@ -133,27 +145,34 @@ export function AskTab({ initialMessages }: { initialMessages?: StoredMessage[] 
         e.preventDefault();
         ask(input);
       }}
-      className="flex items-center gap-2 rounded border-2 border-ink bg-surface/70 px-2 py-1.5 shadow-brutal-sm backdrop-blur-md"
+      className="composer flex items-center gap-1 py-2 pl-2 pr-2"
     >
       <input
         value={input}
         onChange={(e) => setInput(e.target.value)}
-        placeholder="Ask a legal question…"
-        className="flex-1 bg-transparent px-2 py-2 text-sm text-ink outline-none placeholder:text-ink/40"
+        placeholder="Ask a question of Indian law…"
+        className="flex-1 bg-transparent px-2.5 py-2 text-[15px] text-ink outline-none placeholder:text-ink/35"
       />
       {voiceEnabled && (
         <button
           type="button"
           onClick={() => voice.start(botAudioRef.current)}
-          title="Talk instead of typing"
+          title="Use voice"
           aria-label="Start a voice conversation"
-          className="rounded border-2 border-transparent p-2 text-ink/50 transition hover:border-ink hover:bg-ink/5 hover:text-ink"
+          className="grid h-9 w-9 place-items-center rounded-lg text-ink/45 transition hover:bg-ink/[0.05] hover:text-ink"
         >
           <Mic className="h-4 w-4" strokeWidth={1.8} aria-hidden />
         </button>
       )}
-      <button type="submit" disabled={loading || !input.trim()} className="btn-primary px-3 py-2">
-        <ArrowIcon className="h-4 w-4" />
+      <button
+        type="submit"
+        disabled={loading || !input.trim()}
+        aria-label="Send"
+        className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-brand text-onbrand transition duration-150 enabled:active:scale-90 enabled:hover:bg-brand/85 disabled:cursor-not-allowed disabled:bg-ink/10 disabled:text-ink/35"
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4" aria-hidden>
+          <path d="M12 19V5M6 11l6-6 6 6" />
+        </svg>
       </button>
     </form>
   ) : (
@@ -171,14 +190,13 @@ export function AskTab({ initialMessages }: { initialMessages?: StoredMessage[] 
     <div className="flex min-h-0 w-full flex-1 flex-col">
       {messages.length === 0 && voiceIdle ? (
         <TabIntro
-          icon={ChatIcon}
-          title="What would you like to know?"
-          subtitle="Every answer shows the Supreme Court cases it relied on, and follow-ups remember what you asked before."
+          title="Legal Research"
+          subtitle="Ask any question of Indian law. Every answer cites the Supreme Court judgments it relies on, and follow-ups keep the context."
           composer={composer}
           matter={matter}
           onUseMatter={() => matter && ask(matter)}
           examples={STARTERS.map((q) => ({
-            label: q.length > 52 ? q.slice(0, 52) + "…" : q,
+            label: q,
             onClick: () => ask(q),
           }))}
         />
@@ -189,7 +207,7 @@ export function AskTab({ initialMessages }: { initialMessages?: StoredMessage[] 
             {messages.map((m, i) => (
               <MessageBubble key={i} msg={m} />
             ))}
-            {loading && <Thinking />}
+            {loading && <AgentProgress stages={STAGES.research} />}
 
             <LiveTurns turns={voice.turns} />
             <div ref={endRef} />
@@ -210,57 +228,64 @@ function MessageBubble({ msg }: { msg: Msg }) {
   if (msg.role === "user") {
     return (
       <div className="flex justify-end">
-        <div className="max-w-[85%] whitespace-pre-wrap rounded border-2 border-ink bg-navy-900 px-4 py-2.5 text-sm leading-relaxed text-cream shadow-brutal-sm">
+        <div className="max-w-[85%] whitespace-pre-wrap rounded-xl bg-ink/[0.06] px-4 py-2.5 text-sm leading-relaxed text-ink">
           {msg.content}
         </div>
       </div>
     );
   }
   return (
-    <div className="flex justify-start">
+    <MaskReveal className="flex justify-start">
       <div className="max-w-[92%] space-y-3">
-        <div className="whitespace-pre-wrap rounded border-2 border-ink bg-surface/65 px-4 py-3 text-sm leading-relaxed text-ink/85 backdrop-blur-md">
-          {(msg.weak || msg.caution) && (
-            <div className="mb-2 inline-flex rounded border-2 border-gold-500/50 bg-gold-400/15 px-2.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-[0.1em] text-gold-700">
-              {msg.weak ? "Limited matching cases" : "Verify against the cited cases"}
-            </div>
-          )}
-          {msg.content}
-        </div>
-        {msg.cases && msg.cases.length > 0 && (
-          <div className="rounded border-2 border-ink bg-surface/45 px-4 py-3 backdrop-blur-md">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 font-mono text-[11px] font-semibold uppercase tracking-[0.12em] text-ink/55">
-                <ScalesIcon className="h-4 w-4 text-gold-600" /> Cases this answer is based on
+        {msg.sourcesOnly ? (
+          <SourcesOnlyNotice notice={msg.content} />
+        ) : (
+          <div className="whitespace-pre-wrap rounded-lg bg-surface/65 px-4 py-3 text-sm leading-relaxed text-ink/85">
+            {(msg.weak || msg.caution || msg.status) && (
+              <div className="mb-2 flex flex-wrap gap-1.5">
+                {msg.weak && (
+                  <span className="inline-flex rounded-full bg-gold-400/15 px-2.5 py-0.5 font-mono text-[11px] font-medium text-gold-700">
+                    Limited precedent
+                  </span>
+                )}
+                {msg.status ? (
+                  <CheckChip status={msg.status} />
+                ) : (
+                  msg.caution && (
+                    <span className="inline-flex rounded-full bg-gold-400/15 px-2.5 py-0.5 font-mono text-[11px] font-medium text-gold-700">
+                      Review the cited authorities
+                    </span>
+                  )
+                )}
               </div>
-              <TrustBadge verified={msg.cases.length} fabricated={0} />
+            )}
+            {msg.content}
+          </div>
+        )}
+        {msg.cases && msg.cases.length > 0 && (() => {
+          const known = msg.cases.some((c) => c.referenced !== undefined);
+          const cited = known ? msg.cases.filter((c) => c.referenced) : msg.cases;
+          const relied = !msg.sourcesOnly && cited.length > 0;
+          const ordered = known ? [...cited, ...msg.cases.filter((c) => !c.referenced)] : msg.cases;
+          return (
+          <div className="rounded-lg bg-surface/45 px-4 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-medium text-ink/55">
+                <ScalesIcon className="h-4 w-4 text-gold-600" />{" "}
+                {relied ? "Authorities cited" : "Relevant judgments"}
+              </div>
+              {relied && <TrustBadge verified={cited.length} fabricated={0} />}
             </div>
             <div className="mt-2.5 space-y-2">
-              {msg.cases.map((c, i) => (
+              {ordered.map((c, i) => (
                 <CitedCaseCard key={i} c={c} />
               ))}
             </div>
           </div>
-        )}
+          );
+        })()}
       </div>
-    </div>
+    </MaskReveal>
   );
 }
 
-function Thinking() {
-  return (
-    <div className="flex justify-start">
-      <div className="rounded border-2 border-ink bg-surface/65 px-4 py-3 backdrop-blur-md">
-        <span className="flex gap-1">
-          {[0, 0.15, 0.3].map((d) => (
-            <span
-              key={d}
-              className="h-1.5 w-1.5 animate-bounce rounded-full bg-ink/40"
-              style={{ animationDelay: `${d}s` }}
-            />
-          ))}
-        </span>
-      </div>
-    </div>
-  );
-}

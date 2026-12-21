@@ -38,7 +38,7 @@ def _slim_payload(payload: dict | None) -> dict | None:
         if isinstance(p.get("cited_cases"), list):
             p["cited_cases"] = [_strip(c) for c in p["cited_cases"]]
         return p
-    except Exception as e:  # noqa: BLE001 - slimming must never lose a turn
+    except Exception as e:  # noqa: BLE001
         log.warning("payload slim failed (%s); storing as-is.", e)
         return payload
 
@@ -80,7 +80,7 @@ def persist_query(*, user_id: str, raw_text: str, prediction: dict, title: str |
             }
         ).execute()
         return case_id
-    except Exception as e:  # noqa: BLE001 - persistence is best-effort
+    except Exception as e:  # noqa: BLE001
         log.error("persist_query failed: %s", e)
         return None
 
@@ -99,7 +99,6 @@ def list_history(user_id: str) -> list[dict]:
     except Exception as e:  # noqa: BLE001
         log.error("list_history failed: %s", e)
         return []
-
 
 
 def _title_from(text: str, limit: int = 60) -> str:
@@ -148,7 +147,7 @@ def _smart_title(text: str) -> str:
             )
         )
         return title or _title_from(cleaned)
-    except Exception as e:  # noqa: BLE001 - title is a nicety, never fatal
+    except Exception as e:  # noqa: BLE001
         log.warning("smart title failed, using fallback: %s", e)
         return _title_from(cleaned)
 
@@ -210,7 +209,7 @@ def record_turn(
             {"updated_at": datetime.now(timezone.utc).isoformat()}
         ).eq("id", conversation_id).execute()
         return conversation_id
-    except Exception as e:  # noqa: BLE001 - persistence is best-effort
+    except Exception as e:  # noqa: BLE001
         log.error("record_turn failed: %s", e)
         return conversation_id
 
@@ -256,7 +255,6 @@ def get_conversation(*, user_id: str, conversation_id: str) -> dict | None:
     except Exception as e:  # noqa: BLE001
         log.error("get_conversation failed: %s", e)
         return None
-
 
 
 def list_sessions(user_id: str) -> list[dict]:

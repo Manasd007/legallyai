@@ -50,19 +50,23 @@ async def build_summary(transcript: list[dict], state: DialogState) -> dict:
                 GROQ_CHAT_URL,
                 headers={"Authorization": f"Bearer {s.groq_api_key}"},
                 json={
-                    "model": s.groq_model,
+                    "model": s.summary_model,
                     "messages": [
                         {"role": "system", "content": SUMMARY_SYSTEM_PROMPT},
                         {"role": "user", "content": user_msg},
                     ],
                     "temperature": 0.3,
-                    "max_tokens": 700,
+                    "max_tokens": 1500,
+                    **({"reasoning_effort": "low"} if s.groq_reasoning_effort else {}),
                 },
             )
             resp.raise_for_status()
             text = resp.json()["choices"][0]["message"]["content"].strip()
-    except Exception as e:  # noqa: BLE001 — summary failure must not 500 the call end
+    except Exception as e:  # noqa: BLE001
         log.error("Summary generation failed: %s", e)
-        text = "(Summary could not be generated for this call.)"
+        text = (
+            "The written summary for this call could not be generated. "
+            "Run a full case assessment below for a written analysis of the facts."
+        )
 
     return {"summary": text, "citations": citations}

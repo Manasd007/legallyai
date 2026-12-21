@@ -62,15 +62,11 @@ class Settings(BaseModel):
     google_api_key: str = _get("GOOGLE_AI_STUDIO_API_KEY")
     openrouter_api_key: str = _get("OPENROUTER_API_KEY")
 
-    router_model: str = _get("ROUTER_MODEL", "groq/llama-3.1-8b-instant")
-    reformulate_model: str = _get("REFORMULATE_MODEL", "groq/llama-3.1-8b-instant")
-    reasoning_model: str = _get("REASONING_MODEL", "gemini/gemini-2.0-flash")
+    router_model: str = _get("ROUTER_MODEL", "groq/openai/gpt-oss-20b")
+    reformulate_model: str = _get("REFORMULATE_MODEL", "groq/openai/gpt-oss-20b")
+    reasoning_model: str = _get("REASONING_MODEL", "groq/openai/gpt-oss-120b")
 
-    fallback_provider: str = _get("LLM_FALLBACK_PROVIDER", "openrouter")
-    fallback_model: str = _get(
-        "LLM_FALLBACK_MODEL",
-        "openrouter/meta-llama/llama-3.1-8b-instruct:free",
-    )
+    fallback_model: str = _get("LLM_FALLBACK_MODEL", "groq/openai/gpt-oss-20b")
 
     llm_seed: int = int(_get("LLM_SEED", "7"))
 
@@ -89,12 +85,16 @@ class Settings(BaseModel):
     parallel_signals: bool = _get_bool("PARALLEL_SIGNALS", True)
 
     validation_enabled: bool = _get_bool("VALIDATION_ENABLED", True)
+    validation_fail_closed: bool = _get_bool("VALIDATION_FAIL_CLOSED", True)
     validator_model: str = _get("VALIDATOR_MODEL", _get("ROUTER_MODEL", "groq/openai/gpt-oss-20b"))
 
     embedding_model: str = _get("EMBEDDING_MODEL", "law-ai/InLegalBERT")
     embedding_dim: int = int(_get("EMBEDDING_DIM", "768"))
     top_k: int = int(_get("TOP_K", "5"))
     similarity_threshold: float = float(_get("SIMILARITY_THRESHOLD", "0.35"))
+    weak_rerank_threshold: float = float(_get("WEAK_RERANK_THRESHOLD", "-2.0"))
+    llm_timeout_seconds: float = float(_get("LLM_TIMEOUT_SECONDS", "60"))
+    llm_rate_limit_wait_seconds: float = float(_get("LLM_RATE_LIMIT_WAIT_SECONDS", "20"))
     vector_backend: str = _get("VECTOR_BACKEND", "faiss")
     faiss_index_path: str = _data_path("FAISS_INDEX_PATH", "data/index/corpus.faiss")
     faiss_meta_path: str = _data_path("FAISS_META_PATH", "data/index/corpus_meta.parquet")
@@ -107,6 +107,12 @@ class Settings(BaseModel):
     classifier_repo: str = _repo("CLASSIFIER_REPO", "legally-ai-predex-classifier")
     classifier_revision: str = _get("CLASSIFIER_REVISION", "v1")
     min_precedents_for_vote: int = int(_get("MIN_PRECEDENTS_FOR_VOTE", "2"))
+
+    standing_pool_k: int = int(_get("STANDING_POOL_K", "20"))
+    standing_min_rerank: float = float(_get("STANDING_MIN_RERANK", "-1.0"))
+    standing_min_analogues: int = int(_get("STANDING_MIN_ANALOGUES", "5"))
+    standing_min_words: int = int(_get("STANDING_MIN_WORDS", "12"))
+    standing_lean_share: float = float(_get("STANDING_LEAN_SHARE", "0.65"))
 
     retrieval_mode: str = _get("RETRIEVAL_MODE", "hybrid")
     hybrid_candidates: int = int(_get("HYBRID_CANDIDATES", "40"))
@@ -125,13 +131,18 @@ class Settings(BaseModel):
     doc_ttl_seconds: int = int(_get("DOC_TTL_SECONDS", "86400"))
     doc_max_upload_bytes: int = int(_get("DOC_MAX_UPLOAD_BYTES", str(10 * 1024 * 1024)))
 
-    ocr_backend: str = _get("OCR_BACKEND", "vision_llm")
-    vision_model: str = _get("VISION_MODEL", "groq/meta-llama/llama-4-scout-17b-16e-instruct")
+    ocr_backend: str = _get("OCR_BACKEND", "local")
+    vision_model: str = _get("VISION_MODEL", "groq/qwen/qwen3.8-27b")
+    ocr_local_lang: str = _get("OCR_LOCAL_LANG", "devanagari")
+    ocr_local_min_line_score: float = float(_get("OCR_LOCAL_MIN_LINE_SCORE", "0.5"))
+    ocr_fallback_confidence: float = float(_get("OCR_FALLBACK_CONFIDENCE", "0.80"))
+    ocr_line_review_confidence: float = float(_get("OCR_LINE_REVIEW_CONFIDENCE", "0.85"))
+    ocr_render_dpi: int = int(_get("OCR_RENDER_DPI", "200"))
     ocr_max_pages: int = int(_get("OCR_MAX_PAGES", "8"))
     ocr_min_chars: int = int(_get("OCR_MIN_CHARS", "200"))
     ocr_language_hints: list[str] = _get_list("OCR_LANGUAGE_HINTS")
     ocr_translate: bool = _get_bool("OCR_TRANSLATE", False)
-    ocr_translate_model: str = _get("OCR_TRANSLATE_MODEL", _get("REASONING_MODEL", "gemini/gemini-2.0-flash"))
+    ocr_translate_model: str = _get("OCR_TRANSLATE_MODEL", _get("REASONING_MODEL", "groq/openai/gpt-oss-120b"))
 
     corpus_date_range: str = _get(
         "CORPUS_DATE_RANGE", "Supreme Court of India, ~2015-present"

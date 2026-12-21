@@ -1,62 +1,64 @@
 import Link from "next/link";
-import {
-  Nav,
-  Footer,
-  ArrowIcon,
-  ScalesIcon,
-  ChatIcon,
-  BookIcon,
-} from "@/components/ui";
-import { Reveal, Stagger, StaggerItem, GoldLine, MotionBar, Marquee, MaskedTextReveal } from "@/components/motion";
-import { DashboardDemo } from "@/components/DashboardDemo";
+import { Nav, Footer } from "@/components/ui";
+import { DashboardDemo, StandingPreview } from "@/components/DashboardDemo";
 
-const PRACTICE_AREAS = [
-  "Wrongful termination",
-  "Security deposit disputes",
-  "Cheque bounce · S.138",
-  "Consumer complaints",
-  "Property & tenancy",
-  "Maintenance & alimony",
-  "Service matters",
-  "Defamation",
-  "Motor accident claims",
-  "Bail & quashing",
-];
-
-const CAPABILITIES: {
-  icon: typeof ScalesIcon;
-  title: string;
-  body: string;
-  href: string;
-}[] = [
+const MODULES: { title: string; body: string; href: string }[] = [
   {
-    icon: ScalesIcon,
-    title: "Assess a case",
+    title: "Case Assessment",
     body:
-      "Describe your situation or attach a document. See where you stand and what helps or hurts, weighed against how real Supreme Court cases were decided.",
+      "Benchmark the facts of a matter against comparable Supreme Court judgments. Get the outlook, the key factors and recommended next steps.",
     href: "/workspace/assess",
   },
   {
-    icon: ChatIcon,
-    title: "Ask a question",
+    title: "Legal Research",
     body:
-      "Ask any legal question and get a clear answer that cites the actual judgments behind it, so you can check the source yourself.",
+      "Ask any question of Indian law and receive a cited answer, with every authority one click from the full judgment.",
     href: "/workspace/ask",
   },
   {
-    icon: BookIcon,
-    title: "Find the law",
+    title: "Statute Finder",
     body:
-      "Pinpoint the Acts and sections that govern your situation, linked to the cases that interpret them.",
+      "Identify the Acts and sections that govern a set of facts, alongside the judgments that interpret them.",
     href: "/workspace/law",
   },
 ];
 
-const STEPS = [
-  { n: "01", t: "Describe", d: "Tell us your issue, or attach a document." },
-  { n: "02", t: "We match", d: "We pull the Supreme Court cases closest to yours." },
-  { n: "03", t: "Where you stand", d: "A clear read on your position, and the factors that help or hurt." },
-  { n: "04", t: "What to do", d: "Practical next steps, with every cited case real and checkable." },
+const STEPS: [string, string][] = [
+  ["Intake", "Describe the facts, or upload a notice, order or contract. Scanned and Hindi documents are supported."],
+  ["Retrieval", "Hybrid search and a reranking model surface the most relevant judgments and passages."],
+  ["Analysis", "The outlook, key factors and next steps are drawn from how comparable matters were decided."],
+  ["Verification", "A second model checks every conclusion against the cited passages before it is shown."],
+];
+
+const CHECKS: { label: string; tone: string; body: string }[] = [
+  {
+    label: "Verified",
+    tone: "text-emerald-700 dark:text-emerald-400",
+    body: "An independent review compared the answer with its cited passages and found it supported.",
+  },
+  {
+    label: "Partially verified",
+    tone: "text-amber-700 dark:text-amber-400",
+    body: "Most of the answer is supported. Any statement that could not be matched is flagged for review.",
+  },
+  {
+    label: "Sources only",
+    tone: "text-ink",
+    body: "If verification cannot run, the analysis is withheld and only the source judgments are shown.",
+  },
+];
+
+const PRACTICE_AREAS = [
+  "Employment and service",
+  "Tenancy and property",
+  "Cheque dishonour, S.138",
+  "Consumer protection",
+  "Family and maintenance",
+  "Bail and quashing",
+  "Motor accident claims",
+  "Contracts and specific performance",
+  "Taxation",
+  "Defamation",
 ];
 
 export default function Home() {
@@ -64,177 +66,142 @@ export default function Home() {
     <>
       <Nav />
 
-      <section className="relative overflow-hidden">
-        <div className="container-page flex min-h-[100svh] flex-col items-center justify-center gap-7 pb-24 pt-32 text-center lg:pb-28 lg:pt-36">
-          <Reveal className="eyebrow">
-            <GoldLine />Indian Supreme Court precedent
-          </Reveal>
-
-          <h1 className="flex max-w-4xl flex-col items-center gap-1">
-            <MaskedTextReveal
-              as="div"
-              text="Legally AI."
-              maskPad={14}
-              className="justify-center font-serif text-[2.6rem] font-semibold leading-[1.15] tracking-[-0.02em] text-ink sm:text-6xl lg:text-[4.5rem]"
-            />
-            <MaskedTextReveal
-              as="div"
-              text="Your AI Paralegal."
-              maskPad={14}
-              delay={0.32}
-              className="justify-center font-serif text-[2.6rem] font-semibold leading-[1.15] tracking-[-0.02em] text-gold-600 sm:text-6xl lg:text-[4.5rem]"
-            />
+      <section className="container-page pt-36 sm:pt-44">
+        <div className="max-w-4xl">
+          <h1 className="rise font-serif text-[2.9rem] font-light leading-[1.04] tracking-[-0.025em] text-ink sm:text-[4.2rem] lg:text-[5rem]">
+            Legal intelligence, grounded in precedent.
           </h1>
-
-          <Reveal as="p" delay={0.6}
-            className="max-w-xl text-xl font-medium leading-snug text-ink/80">
-            Real cases. Real odds. Real answers.
-          </Reveal>
-
-          <Reveal delay={0.75} className="flex flex-wrap items-center justify-center gap-3">
-            <Link href="/workspace/assess" className="btn-primary">
-              Assess your case
-              <ArrowIcon />
+          <p
+            className="rise mt-7 max-w-2xl text-lg leading-relaxed text-ink/60"
+            style={{ animationDelay: "80ms" }}
+          >
+            Legally AI assesses matters, answers questions of law and identifies governing statutes,
+            with every conclusion traced to the Supreme Court of India judgments behind it.
+          </p>
+          <div className="rise mt-9 flex flex-wrap items-center gap-3" style={{ animationDelay: "160ms" }}>
+            <Link href="/workspace/assess" className="btn-primary px-5 py-3">
+              Get started
             </Link>
-            <a href="#demo" className="btn-ghost">See the demo</a>
-          </Reveal>
+            <a href="#how" className="btn-ghost px-5 py-3">
+              See how it works
+            </a>
+          </div>
+        </div>
+
+        <div className="rise mt-20" style={{ animationDelay: "240ms" }}>
+          <div className="band overflow-hidden rounded-xl px-4 pt-10 sm:px-10 sm:pt-14 lg:px-16 lg:pt-16">
+            <div className="mx-auto max-w-4xl translate-y-px">
+              <StandingPreview />
+            </div>
+          </div>
         </div>
       </section>
 
-      <section id="capabilities" className="container-page py-20">
-        <Reveal className="max-w-2xl">
-          <span className="eyebrow"><GoldLine />What you can do</span>
-          <h2 className="mt-4 font-serif text-3xl font-semibold tracking-tight text-ink sm:text-4xl">
-            Three tools, one matter.
-          </h2>
-          <p className="mt-4 text-ink/65">
-            Every answer traces back to a real judgment, not a guess.
-          </p>
-        </Reveal>
+      <section className="container-page mt-24">
+        <p className="max-w-3xl border-t border-ink/10 pt-8 font-serif text-2xl font-light leading-snug text-ink/80 sm:text-[1.7rem]">
+          Built on 2,000 Supreme Court of India judgments from 2015 to 2024, divided into 88,988
+          passages that are searched by meaning and by keyword for every query.
+        </p>
+      </section>
 
-        <Stagger className="mt-12 grid gap-5 sm:grid-cols-2 lg:grid-cols-3" gap={0.06}>
-          {CAPABILITIES.map((c) => {
-            const Icon = c.icon;
-            return (
-              <StaggerItem key={c.title}>
-                <Link href={c.href} className="block h-full">
-                  <div className="card group flex h-full flex-col transition-[transform,box-shadow] duration-300 ease-out hover:-translate-y-1 hover:shadow-lift">
-                    <div className="flex items-center gap-3">
-                      <Icon className="h-6 w-6 shrink-0 text-gold-600" />
-                      <h3 className="font-serif text-xl font-semibold text-ink">{c.title}</h3>
-                    </div>
-                    <p className="mt-3 flex-1 text-sm leading-relaxed text-ink/65">{c.body}</p>
-                    <span className="mt-5 inline-flex items-center gap-1.5 text-sm font-semibold text-gold-700">
-                      Open
-                      <ArrowIcon className="h-4 w-4" />
-                    </span>
-                  </div>
-                </Link>
-              </StaggerItem>
-            );
-          })}
-        </Stagger>
+      <section id="tools" className="container-page mt-32">
+        <div className="grid gap-6 lg:grid-cols-[1fr_1.2fr] lg:items-end">
+          <h2 className="font-serif text-4xl font-light leading-[1.1] tracking-[-0.02em] text-ink sm:text-5xl">
+            One platform for every stage of a matter.
+          </h2>
+          <p className="max-w-xl text-ink/60 lg:justify-self-end">
+            Enter the facts once. Your matter carries across assessment, research and statutes,
+            so every answer builds on the same context.
+          </p>
+        </div>
+
+        <ul className="mt-14 border-t border-ink/10">
+          {MODULES.map((t) => (
+            <li key={t.title} className="border-b border-ink/10">
+              <Link
+                href={t.href}
+                className="group grid gap-2 py-7 md:grid-cols-[1fr_1.6fr] md:gap-10"
+              >
+                <h3 className="font-serif text-2xl font-normal text-ink underline-offset-[6px] decoration-ink/30 group-hover:underline">
+                  {t.title}
+                </h3>
+                <p className="max-w-xl text-[15px] leading-relaxed text-ink/60">{t.body}</p>
+              </Link>
+            </li>
+          ))}
+        </ul>
       </section>
 
       <DashboardDemo />
 
-      <section id="how" className="border-y-2 border-ink bg-navy-950 text-cream">
-        <div className="container-page py-20">
-          <Reveal className="max-w-2xl">
-            <span className="eyebrow text-gold-400"><GoldLine className="h-px w-6 bg-gold-400" />How it works</span>
-            <h2 className="mt-4 font-serif text-3xl font-semibold tracking-tight sm:text-4xl">
-              From your situation to an answer you can check.
-            </h2>
-          </Reveal>
-          <Stagger className="mt-12 grid gap-px overflow-hidden rounded border-2 border-white/20 bg-white/20 sm:grid-cols-2 lg:grid-cols-4" gap={0.08}>
-            {STEPS.map((s) => (
-              <StaggerItem key={s.n} className="bg-surface/[0.03] p-7">
-                <div className="font-serif text-2xl text-gold-400">{s.n}</div>
-                <div className="mt-3 text-lg font-semibold">{s.t}</div>
-                <p className="mt-1.5 text-sm leading-relaxed text-cream/65">{s.d}</p>
-              </StaggerItem>
-            ))}
-          </Stagger>
-        </div>
-      </section>
-
-      <section className="border-y-2 border-ink bg-surface/40 py-5 backdrop-blur-sm">
-        <div className="container-page mb-3">
-          <span className="font-mono text-[11px] font-semibold uppercase tracking-[0.2em] text-ink/45">
-            Matters people bring to Legally AI
-          </span>
-        </div>
-        <Marquee items={PRACTICE_AREAS} />
-      </section>
-
-      <section id="method" className="container-page py-20">
-        <div className="grid gap-12 lg:grid-cols-2 lg:items-center">
-          <Reveal>
-            <span className="eyebrow"><GoldLine />The method</span>
-            <h2 className="mt-4 font-serif text-3xl font-semibold tracking-tight text-ink sm:text-4xl">
-              Three signals, and an honest confidence level.
-            </h2>
-            <p className="mt-5 leading-relaxed text-ink/70">
-              Rather than trust a single model&apos;s guess, Legally AI weighs three independent
-              signals and sets its confidence by how much they agree. When they disagree, it tells
-              you, instead of sounding sure when it isn&apos;t.
-            </p>
-            <Stagger className="mt-6 space-y-4" gap={0.08}>
-              {[
-                ["Past cases", "How the most similar decided cases actually came out."],
-                ["A trained model", "A model trained on thousands of past judgments to spot the likely outcome."],
-                ["AI reasoning", "A careful read of the retrieved judgments, clearly explained."],
-              ].map(([t, d]) => (
-                <StaggerItem key={t} className="flex gap-3">
-                  <span className="mt-1 grid h-6 w-6 shrink-0 place-items-center rounded-full bg-navy-900 text-gold-400">
-                    <ScalesIcon className="h-3.5 w-3.5" />
-                  </span>
-                  <span className="text-sm leading-relaxed text-ink/75">
-                    <strong className="font-semibold text-ink">{t}.</strong> {d}
-                  </span>
-                </StaggerItem>
-              ))}
-            </Stagger>
-          </Reveal>
-
-          <Reveal delay={0.1} className="card">
-            <div className="font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-ink/55">
-              Agreement → confidence
-            </div>
-            <div className="mt-5 space-y-3">
-              {[
-                ["All signals agree", "high", 100],
-                ["Two of three agree", "medium", 66],
-                ["Signals diverge", "low", 33],
-              ].map(([label, conf, w]) => (
-                <div key={conf as string} className="rounded border-2 border-ink/20 bg-surface/60 p-4">
-                  <div className="flex items-center justify-between text-sm">
-                    <span className="text-ink/75">{label}</span>
-                    <span className="font-semibold capitalize text-ink">{conf}</span>
-                  </div>
-                  <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-ink/10">
-                    <MotionBar pct={w as number} className="h-full rounded-full bg-gold-500" />
-                  </div>
-                </div>
-              ))}
-            </div>
-          </Reveal>
-        </div>
-      </section>
-
-      <section className="container-page pb-8">
-        <Reveal className="overflow-hidden rounded border-2 border-ink bg-navy-950 px-8 py-12 text-center text-cream shadow-brutal-lg sm:px-16">
-          <h2 className="mx-auto max-w-2xl font-serif text-3xl font-semibold tracking-tight sm:text-4xl">
-            See where your case stands.
+      <section id="how" className="container-page scroll-mt-20">
+        <div className="band overflow-hidden rounded-xl px-7 py-16 text-cream sm:px-12 lg:px-16 lg:py-20">
+          <h2 className="max-w-2xl font-serif text-4xl font-light leading-[1.1] tracking-[-0.02em] sm:text-5xl">
+            How a set of facts becomes a verified answer.
           </h2>
-          <p className="mx-auto mt-4 max-w-xl text-cream/70">
-            Describe what happened in a few sentences, or attach a document. It takes a minute.
+          <dl className="mt-14 grid gap-10 sm:grid-cols-2 lg:grid-cols-4 lg:gap-8">
+            {STEPS.map(([t, d]) => (
+              <div key={t} className="border-t border-cream/15 pt-6">
+                <dt className="font-serif text-2xl font-normal">{t}</dt>
+                <dd className="mt-2 text-sm leading-relaxed text-cream/60">{d}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+      </section>
+
+      <section id="trust" className="container-page mt-32 scroll-mt-20">
+        <div className="grid gap-14 lg:grid-cols-[1fr_1.1fr]">
+          <div>
+            <h2 className="font-serif text-4xl font-light leading-[1.1] tracking-[-0.02em] text-ink sm:text-5xl">
+              Every answer is checked against its sources.
+            </h2>
+            <p className="mt-6 max-w-lg leading-relaxed text-ink/60">
+              Before an answer reaches you, an independent review checks it against the judgments
+              it cites. The result is shown alongside every answer, and nothing unverified is
+              presented as analysis.
+            </p>
+          </div>
+          <dl className="divide-y divide-ink/10 border-y border-ink/10">
+            {CHECKS.map((c) => (
+              <div key={c.label} className="py-6">
+                <dt className={`font-medium ${c.tone}`}>{c.label}</dt>
+                <dd className="mt-1.5 text-sm leading-relaxed text-ink/60">{c.body}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+      </section>
+
+      <section className="container-page mt-32">
+        <h2 className="font-serif text-2xl font-normal text-ink">Practice areas covered</h2>
+        <ul className="mt-8 grid grid-cols-1 border-t border-ink/10 sm:grid-cols-2 lg:grid-cols-5">
+          {PRACTICE_AREAS.map((m) => (
+            <li key={m} className="border-b border-ink/10 py-4 pr-4 font-serif text-lg text-ink/85">
+              {m}
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <section className="container-page mt-32">
+        <div className="band overflow-hidden rounded-xl px-8 py-20 text-center text-cream sm:px-16">
+          <h2 className="mx-auto max-w-2xl font-serif text-4xl font-light leading-[1.1] tracking-[-0.02em] sm:text-5xl">
+            Bring your next matter to Legally AI.
+          </h2>
+          <p className="mx-auto mt-5 max-w-md text-cream/60">
+            Describe the facts or upload a notice, order or contract to begin an assessment.
           </p>
-          <Link href="/workspace/assess" className="btn-primary mt-8 bg-gold-500 text-navy-950 hover:bg-gold-400">
-            Assess your case
-            <ArrowIcon />
+          <Link
+            href="/workspace/assess"
+            className="mt-9 inline-flex items-center rounded-md bg-cream px-5 py-3 text-sm font-medium text-navy-950 transition-colors hover:bg-cream/85"
+          >
+            Get started
           </Link>
-        </Reveal>
+          <p className="mx-auto mt-8 max-w-md text-xs text-cream/40">
+            Legally AI provides legal research, not legal advice. Consult an advocate before acting.
+          </p>
+        </div>
       </section>
 
       <Footer />

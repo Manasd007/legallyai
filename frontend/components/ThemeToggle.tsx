@@ -1,9 +1,12 @@
 "use client";
 
+import { motion } from "framer-motion";
 import { useEffect, useState } from "react";
+import { IconSwap, usePulse } from "@/components/motion";
 
 export function ThemeToggle() {
   const [dark, setDark] = useState(false);
+  const { controls, pulse } = usePulse();
 
   useEffect(() => {
     setDark(document.documentElement.classList.contains("dark"));
@@ -16,20 +19,22 @@ export function ThemeToggle() {
     try {
       localStorage.setItem("theme", next ? "dark" : "light");
     } catch {
-      /* ignore */
     }
     setDark(next);
+    pulse();
   }
 
   return (
-    <button
+    <motion.button
       onClick={toggle}
+      animate={controls}
+      whileTap={{ scale: 0.92 }}
       aria-label={dark ? "Switch to light mode" : "Switch to dark mode"}
       title={dark ? "Light mode" : "Dark mode"}
-      className="grid h-9 w-9 place-items-center rounded border-2 border-transparent text-ink/60 transition hover:border-ink hover:bg-ink/5 hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-gold-500"
+      className="grid h-9 w-9 place-items-center rounded-md text-ink/60 transition hover:bg-ink/5 hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-gold-500"
     >
-      {dark ? <Sun /> : <Moon />}
-    </button>
+      <IconSwap swapKey={dark ? "sun" : "moon"}>{dark ? <Sun /> : <Moon />}</IconSwap>
+    </motion.button>
   );
 }
 

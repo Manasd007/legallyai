@@ -38,7 +38,6 @@ class TurnRecord:
 
 
 class TurnLog:
-
     def __init__(self, telemetry_dir: str | None = None) -> None:
         self._dir = Path(telemetry_dir or get_settings().telemetry_dir)
         self._dir.mkdir(parents=True, exist_ok=True)

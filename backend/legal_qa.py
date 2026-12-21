@@ -50,10 +50,28 @@ def _dedupe_cases(result: retrieval_mod.RetrievalResult, limit: int = 5) -> list
     return cases[:limit]
 
 
+_PARTY_NOISE = {"the", "and", "ors", "anr", "others", "another", "smt", "shri", "sri", "m/s", "etc", "state", "union", "india"}
+
+
+def _mentioned(answer: str, case: dict) -> bool:
+    import re
+
+    flat = re.sub(r"[^a-z0-9]", "", answer.lower())
+    cite = re.sub(r"[^a-z0-9]", "", (case.get("citation") or "").lower())
+    if cite and cite in flat:
+        return True
+    low = answer.lower()
+    for party in re.split(r"\bversus\b|\bvs?\.?\b", case.get("case_name") or "", flags=re.I):
+        words = [w for w in re.findall(r"[a-z]{3,}", party.lower()) if w not in _PARTY_NOISE]
+        if words and all(re.search(r"\b" + re.escape(w) + r"\b", low) for w in words[:2]):
+            return True
+    return False
+
+
 def _format_context(result: retrieval_mod.RetrievalResult) -> str:
     try:
         return context_assembly.format_context(result)
-    except Exception as e:  # noqa: BLE001 - never fail the answer on formatting
+    except Exception as e:  # noqa: BLE001
         log.warning("Case assembly failed (%s); using flat chunk context.", e)
     parts = []
     for i, c in enumerate(result.chunks, 1):
@@ -139,7 +157,7 @@ def _grounded(question: str, history: list[dict]) -> dict:
     result = retrieval_mod.retrieve(reformulated, rq)
 
     cases = _dedupe_cases(result)
-    weak = result.max_similarity < s.similarity_threshold
+    weak = result.weak
 
     convo = ""
     for h in history[-6:]:
@@ -179,11 +197,9 @@ def _grounded(question: str, history: list[dict]) -> dict:
             return None
 
     text = _draft(base_user)
-    validation = validator_mod.public_view(validator_mod._pass(ok=False))
+    validation = validator_mod.public_view(validator_mod._pass(ok=False, skipped="no_answer"))
 
-    if text is None:
-        text = _ERR
-    else:
+    if text is not None:
         crit = validator_mod.review(
             question=question,
             context_block=context_block,
@@ -214,15 +230,25 @@ def _grounded(question: str, history: list[dict]) -> dict:
                 validation = validator_mod.public_view(crit)
                 validation["revised"] = True
 
-    caution = validation.get("verdict") == "revise" or not validation.get(
-        "checks", {}
-    ).get("citation_outcomes_ok", True)
+    vstatus = validation.get("status") or "unverified"
+    sources_only = vstatus == "unverified" and s.validation_fail_closed
+    if sources_only:
+        from verify import sources_only_notice
+
+        text = sources_only_notice(validation.get("status_reason"))
+    elif text is None:
+        text = _ERR
+
+    for c in cases:
+        c["referenced"] = (not sources_only) and _mentioned(text or "", c)
 
     return {
         "answer": text,
         "cited_cases": cases,
         "weak_retrieval": weak,
-        "grounding_caution": caution,
+        "grounding_caution": vstatus == "caution",
+        "verification_status": vstatus,
+        "sources_only": sources_only,
         "max_similarity": round(result.max_similarity, 4),
         "mode": "case_law",
         "validation": validation,

@@ -25,9 +25,13 @@ def _normalize(data: dict) -> dict:
     for s in data.get("statutes") or []:
         if not isinstance(s, dict):
             continue
+        act = str(s.get("act", "")).strip()
+        section = str(s.get("section", "")).strip()
+        if "bharatiya" in act.lower():
+            section = ""
         statutes.append({
-            "act": str(s.get("act", "")).strip(),
-            "section": str(s.get("section", "")).strip(),
+            "act": act,
+            "section": section,
             "what_it_governs": str(s.get("what_it_governs", "")).strip(),
             "relevance": str(s.get("relevance", "")).strip(),
         })
@@ -45,7 +49,7 @@ def find(question: str) -> dict:
 
     cases = legal_qa_mod._dedupe_cases(result)
     context = legal_qa_mod._format_context(result)
-    weak = result.max_similarity < s.similarity_threshold
+    weak = result.weak
 
     system = load_prompt("statute_finder_system_v1.txt")
     user = (
@@ -77,4 +81,4 @@ def find(question: str) -> dict:
             log.error("Statute finder call failed: %s", e)
             break
 
-    return {**out, "related_cases": cases, "weak_retrieval": weak}
+    return {**out, "related_cases": [] if weak else cases, "weak_retrieval": weak}

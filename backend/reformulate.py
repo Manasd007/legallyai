@@ -28,7 +28,7 @@ def reformulate(question: str) -> str:
             seed=get_settings().llm_seed,
         )
         out = (out or "").strip() or question
-    except Exception as e:  # noqa: BLE001 - reformulation is best-effort
+    except Exception as e:  # noqa: BLE001
         log.warning("Reformulation failed, using original question: %s", e)
         return question
 

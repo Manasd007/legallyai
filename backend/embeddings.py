@@ -1,12 +1,10 @@
 from __future__ import annotations
 
-import threading
-
 import numpy as np
 
 from config import get_settings
+from model_loading import LOAD_LOCK
 
-_MODEL_LOCK = threading.Lock()
 _MODEL_CACHE: tuple | None = None
 
 
@@ -14,7 +12,7 @@ def _load_model():
     global _MODEL_CACHE
     if _MODEL_CACHE is not None:
         return _MODEL_CACHE
-    with _MODEL_LOCK:
+    with LOAD_LOCK:
         if _MODEL_CACHE is not None:
             return _MODEL_CACHE
         import torch

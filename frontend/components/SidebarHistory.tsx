@@ -2,12 +2,15 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "@/components/auth";
-import { useSession } from "@/components/session";
+import { MATTER_SAVED, MATTER_STARTED, useSession } from "@/components/session";
+import { AnimatePresence, motion } from "framer-motion";
+import { EASE } from "@/components/motion";
 import { getJson } from "@/components/api";
 import { ScalesIcon, ChatIcon, BookIcon, DocIcon } from "@/components/ui";
 
+const DRAFT_TTL_MS = 45_000;
 
 type SessionItem = {
   session_id: string;
@@ -15,6 +18,7 @@ type SessionItem = {
   updated_at: string;
   tools: string[];
   conversation_count: number;
+  pending?: boolean;
 };
 
 const TOOL_META: Record<string, { icon: typeof ScalesIcon; label: string }> = {
@@ -38,7 +42,7 @@ function timeAgo(iso: string): string {
   return new Date(iso).toLocaleDateString();
 }
 
-export function AccountPanel({ onNavigate }: { onNavigate?: () => void }) {
+export function AccountPanel() {
   const { user, ready, enabled, signInWithEmail, signInWithGoogle, signOut } = useAuth();
   const [email, setEmail] = useState("");
   const [sent, setSent] = useState(false);
@@ -47,19 +51,19 @@ export function AccountPanel({ onNavigate }: { onNavigate?: () => void }) {
 
   if (!enabled) {
     return (
-      <div className="rounded border-2 border-dashed border-ink/25 bg-surface/40 p-3 text-[11px] leading-relaxed text-ink/50">
-        Sign-in isn’t configured. Set the Supabase keys to save your history across visits.
+      <div className="px-1 text-[11px] leading-relaxed text-ink/50">
+        Sign-in is unavailable in this environment, so matters are not saved between visits.
       </div>
     );
   }
 
-  if (!ready) return <div className="h-12 animate-pulse rounded border-2 border-ink/10 bg-ink/5" />;
+  if (!ready) return <div className="skeleton h-12 rounded-xl" />;
 
   if (user) {
     return (
-      <div className="rounded border-2 border-ink/20 bg-surface/50 p-3">
+      <div className="rounded-xl bg-ink/[0.03] p-3">
         <div className="flex items-center gap-2.5">
-          <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-navy-900 text-xs font-semibold text-cream">
+          <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-ink/10 text-xs font-semibold text-ink">
             {(user.email?.[0] || "U").toUpperCase()}
           </span>
           <span className="min-w-0 flex-1">
@@ -90,25 +94,25 @@ export function AccountPanel({ onNavigate }: { onNavigate?: () => void }) {
 
   if (sent) {
     return (
-      <div className="rounded border-2 border-gold-500/50 bg-gold-400/[0.08] p-3 text-[11px] leading-relaxed text-ink/70">
+      <div className="rounded-xl bg-gold-400/[0.09] p-3 text-[11px] leading-relaxed text-ink/70">
         Check <span className="font-semibold">{email}</span> for a sign-in link. Open it on this device to continue.
       </div>
     );
   }
 
   return (
-    <div className="rounded border-2 border-ink/20 bg-surface/50 p-3">
-      <div className="font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-ink/45">Save your history</div>
+    <div className="rounded-xl bg-ink/[0.03] p-3">
+      <div className="text-xs font-medium text-ink/45">Save your matters</div>
       <form onSubmit={send} className="mt-2 flex flex-col gap-2">
         <input
           type="email"
           value={email}
           onChange={(e) => setEmail(e.target.value)}
           placeholder="you@email.com"
-          className="rounded border-2 border-ink bg-parchment/60 px-2.5 py-1.5 text-xs text-ink outline-none placeholder:text-ink/40 focus:shadow-brutal-sm"
+          className="rounded-lg bg-surface px-2.5 py-1.5 text-xs text-ink shadow-[var(--elev-1)] outline-none placeholder:text-ink/40 focus:ring-2 focus:ring-gold-500/20"
         />
         <button type="submit" disabled={busy || !email.trim()} className="btn-primary justify-center px-3 py-1.5 text-xs">
-          {busy ? "Sending…" : "Email me a link"}
+          {busy ? "Sending…" : "Continue with email"}
         </button>
       </form>
       <button
@@ -128,23 +132,68 @@ export function HistoryPanel({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
   const [items, setItems] = useState<SessionItem[] | null>(null);
 
+  const latest = useRef(0);
   const load = useCallback(() => {
     if (!user) {
       setItems(null);
       return;
     }
+    const req = ++latest.current;
     getJson<{ sessions: SessionItem[] }>("/api/sessions")
-      .then((d) => setItems(d.sessions || []))
-      .catch(() => setItems([]));
+      .then((d) => {
+        if (req !== latest.current) return;
+        const server = d.sessions || [];
+        setItems((cur) => {
+          const now = Date.now();
+          const drafts = (cur || []).filter(
+            (x) =>
+              x.pending &&
+              !server.some((s) => s.session_id === x.session_id) &&
+              now - Date.parse(x.updated_at) < DRAFT_TTL_MS,
+          );
+          return [...drafts, ...server];
+        });
+      })
+      .catch(() => {
+        if (req === latest.current) setItems((cur) => cur ?? []);
+      });
   }, [user]);
+
+  const hasPending = !!items?.some((x) => x.pending);
+  useEffect(() => {
+    if (!hasPending) return;
+    const t = setInterval(load, 3000);
+    return () => clearInterval(t);
+  }, [hasPending, load]);
 
   useEffect(() => {
     load();
   }, [load, pathname]);
   useEffect(() => {
     const onFocus = () => load();
+    const onStarted = (e: Event) => {
+      const { sessionId: id, title } = (e as CustomEvent<{ sessionId: string; title: string }>).detail;
+      setItems((cur) => {
+        if (!cur || cur.some((x) => x.session_id === id)) return cur;
+        const draft: SessionItem = {
+          session_id: id,
+          title,
+          updated_at: new Date().toISOString(),
+          tools: [],
+          conversation_count: 0,
+          pending: true,
+        };
+        return [draft, ...cur];
+      });
+    };
     window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
+    window.addEventListener(MATTER_STARTED, onStarted);
+    window.addEventListener(MATTER_SAVED, onFocus);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener(MATTER_STARTED, onStarted);
+      window.removeEventListener(MATTER_SAVED, onFocus);
+    };
   }, [load]);
 
   if (!ready || !user) return null;
@@ -153,29 +202,36 @@ export function HistoryPanel({ onNavigate }: { onNavigate?: () => void }) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="px-2 pb-1 font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-ink/40">History</div>
+      <div className="px-2 pb-1 text-xs font-medium text-ink/40">Recent matters</div>
       {items === null ? (
         <div className="space-y-1.5 px-1">
           {[0, 1, 2].map((i) => (
-            <div key={i} className="h-9 animate-pulse rounded border-2 border-ink/10 bg-ink/5" />
+            <div key={i} className="skeleton h-9 rounded-lg" />
           ))}
         </div>
       ) : items.length === 0 ? (
         <p className="px-2 text-[11px] leading-relaxed text-ink/45">
-          Your past sessions will appear here. Ask a question or assess a case to start one.
+          Your matters will appear here. Run an assessment or ask a question to begin.
         </p>
       ) : (
         <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto pr-1">
+          <AnimatePresence initial={false}>
           {items.map((s) => {
             const active = s.session_id === sessionId;
             const tools = [...s.tools].sort((a, b) => TOOL_ORDER.indexOf(a) - TOOL_ORDER.indexOf(b));
             return (
-              <Link
+              <motion.div
                 key={s.session_id}
+                layout="position"
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: "auto" }}
+                transition={{ duration: 0.3, ease: EASE }}
+              >
+              <Link
                 href={`/workspace/assess?session=${s.session_id}`}
                 onClick={onNavigate}
-                className={`flex items-center gap-3 rounded border-2 px-3 py-2.5 transition ${
-                  active ? "border-ink bg-ink/10" : "border-transparent hover:border-ink/20 hover:bg-ink/5"
+                className={`flex items-center gap-3 rounded-lg px-3 py-2.5 transition ${
+                  active ? "bg-ink/[0.07]" : "hover:bg-ink/[0.04]"
                 }`}
               >
                 <span className="flex shrink-0 -space-x-1.5">
@@ -184,7 +240,7 @@ export function HistoryPanel({ onNavigate }: { onNavigate?: () => void }) {
                     return (
                       <span
                         key={t}
-                        className="grid h-6 w-6 place-items-center rounded-full bg-surface text-ink/55 ring-2 ring-ink/15"
+                        className="grid h-6 w-6 place-items-center rounded-full bg-surface text-ink/55 ring-2 ring-parchment"
                       >
                         <Icon className="h-3.5 w-3.5" />
                       </span>
@@ -195,11 +251,15 @@ export function HistoryPanel({ onNavigate }: { onNavigate?: () => void }) {
                   <span className="block truncate text-xs font-medium text-ink/80">
                     {s.title || "Session"}
                   </span>
-                  <span className="block text-[11px] text-ink/45">{timeAgo(s.updated_at)}</span>
+                  <span className="block text-[11px] text-ink/45">
+                    {s.pending ? <span className="shimmer-text">Saving…</span> : timeAgo(s.updated_at)}
+                  </span>
                 </span>
               </Link>
+              </motion.div>
             );
           })}
+          </AnimatePresence>
         </div>
       )}
     </div>

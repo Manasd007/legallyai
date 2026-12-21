@@ -35,7 +35,7 @@ This repo ships two parallel artifacts (row order is identical between them):
 
 - **Court:** Supreme Court of India
 - **Years:** 2015–2024 (full decade)
-- **Judgments:** 1,991
+- **Judgments:** 2,000
 - **Chunks (vectors):** 88,988
 
 Chunk count by rhetorical role: `Body 42,926 · Facts 17,065 · Ratio 11,339 · Arguments 7,647 ·

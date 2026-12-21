@@ -6,14 +6,13 @@ export async function readJsonResponse<T = any>(res: Response): Promise<T> {
  try {
  data = JSON.parse(raw);
  } catch {
- /* Non-JSON body (proxy/error page), handled below. */
  }
  }
 
  if (!res.ok) {
  const detail =
  (data && (data.detail || data.message)) ||
- `The server returned an error (HTTP ${res.status}). Please try again.`;
+ `The request could not be completed (HTTP ${res.status}). Please try again.`;
  throw new Error(detail);
  }
 

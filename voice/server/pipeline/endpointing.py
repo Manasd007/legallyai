@@ -42,7 +42,6 @@ def looks_incomplete(text: str) -> bool:
 
 
 class HinglishAdaptiveStopStrategy(SpeechTimeoutUserTurnStopStrategy):
-
     def __init__(
         self,
         *,

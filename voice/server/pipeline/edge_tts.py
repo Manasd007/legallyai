@@ -12,7 +12,6 @@ EDGE_NATIVE_RATE = 24000
 
 
 class EdgeTTSService(TTSService):
-
     def __init__(
         self,
         *,
@@ -71,5 +70,5 @@ class EdgeTTSService(TTSService):
                 pcm = out.to_ndarray().tobytes()
                 if pcm:
                     yield TTSAudioRawFrame(pcm, self.sample_rate, 1, context_id=context_id)
-        except Exception as e:  # noqa: BLE001 — a TTS failure must not kill the call
+        except Exception as e:  # noqa: BLE001
             yield ErrorFrame(error=f"Edge TTS error: {e}")

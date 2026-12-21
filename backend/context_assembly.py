@@ -43,7 +43,7 @@ def _fetch_supporting(key: str, exclude_ids: set[str], limit: int) -> list[Retri
         chunks = [_row_to_chunk(meta, i, 0.0) for i in rows]
         chunks.sort(key=lambda c: _SUPPORTING_PRIORITY.get(c.segment_role, 9))
         return chunks[:limit]
-    except Exception as e:  # noqa: BLE001 - supporting context is best-effort
+    except Exception as e:  # noqa: BLE001
         log.warning("Supporting-segment fetch failed for %s (%s).", key, e)
         return []
 

@@ -1,22 +1,7 @@
-"""Evaluate the trained win/lose classifier on a held-out PredEx test split.
-
-Produces the benchmark-comparable numbers for the project: accuracy, macro-F1,
-per-class precision/recall/F1, and a confusion matrix. Metrics are computed by
-hand (numpy only) so there is no scikit-learn dependency.
-
-The classifier was fine-tuned on the PredEx `text` column (class 1 = applicant
-wins). We evaluate on the held-out test split of the same column so the number is
-a fair, leakage-free estimate.
-
-Usage (local CPU or Colab GPU):
-  python evaluate_classifier.py --limit 500          # quick representative read
-  python evaluate_classifier.py                      # full test split
-"""
 from __future__ import annotations
 
 import os
 
-# transformers can pull in OpenMP; keep it from clashing on Windows.
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 
 import argparse
@@ -27,8 +12,6 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_MODEL = ROOT / "data" / "models" / "predex_inlegalbert"
 
-# Reuse the SAME label-normalisation vocabulary as training so 0/1/accepted/etc.
-# all map consistently.
 WIN_TOKENS = {"1", "accepted", "allowed", "granted", "win", "won", "yes", "true"}
 LOSE_TOKENS = {"0", "rejected", "dismissed", "denied", "lose", "lost", "no", "false"}
 
@@ -51,8 +34,7 @@ def _normalize_label(value) -> int | None:
 
 
 def _metrics(gold: np.ndarray, pred: np.ndarray) -> dict:
-    """Accuracy, per-class precision/recall/F1, macro-F1, confusion matrix."""
-    cm = np.zeros((2, 2), dtype=int)  # rows = gold, cols = pred
+    cm = np.zeros((2, 2), dtype=int)
     for g, p in zip(gold, pred):
         cm[g, p] += 1
 
@@ -97,7 +79,6 @@ def main() -> None:
         raise SystemExit(f"Model not found at {args.model}. Train it first (finetune_encoder.py).")
 
     print(f"Loading test split: {args.dataset} [{args.split}]")
-    # Stream when limited so huge/gated test splits aren't fully downloaded.
     stream = bool(args.limit)
     ds = load_dataset(args.dataset, split=args.split, streaming=stream)
     if stream:

@@ -6,10 +6,21 @@ import uuid
 from config import get_settings
 
 _docs: dict[str, dict] = {}
+MAX_DOCS = 200
+MAX_HISTORY = 40
+
+
+def _prune(now: float) -> None:
+    ttl = get_settings().doc_ttl_seconds
+    for k in [k for k, d in _docs.items() if now - d["created"] > ttl]:
+        _docs.pop(k, None)
+    while len(_docs) >= MAX_DOCS:
+        _docs.pop(next(iter(_docs)))
 
 
 def put(filename: str, text: str, analysis: dict) -> str:
-    doc_id = uuid.uuid4().hex[:12]
+    _prune(time.time())
+    doc_id = uuid.uuid4().hex
     _docs[doc_id] = {
         "id": doc_id,
         "filename": filename,
@@ -36,3 +47,4 @@ def append_turn(doc_id: str, role: str, content: str) -> None:
     entry = _docs.get(doc_id)
     if entry:
         entry["history"].append({"role": role, "content": content})
+        del entry["history"][:-MAX_HISTORY]

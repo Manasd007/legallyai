@@ -53,6 +53,9 @@ Thumbs.db
 # Local dev log / notes — not for the public repo
 docs/
 samples/TEST_PLAN.md
+reports/
+research_notes/
+frontend/AGENTS.md
 
 # Demo / marketing scripts — kept locally, not for the public repo
 legally-ai-loom-script*.docx
