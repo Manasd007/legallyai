@@ -78,15 +78,17 @@ class Settings(BaseModel):
     conduit_default_model: str = _get("CONDUIT_DEFAULT_MODEL", "groq-llama")
 
     supabase_url: str = _get("SUPABASE_URL")
-    supabase_anon_key: str = _get("SUPABASE_ANON_KEY")
     supabase_service_key: str = _get("SUPABASE_SERVICE_KEY")
     supabase_jwt_secret: str = _get("SUPABASE_JWT_SECRET")
+
+    allowed_origins: list[str] = _get_list("ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000")
+    max_question_chars: int = int(_get("MAX_QUESTION_CHARS", "20000"))
 
     parallel_signals: bool = _get_bool("PARALLEL_SIGNALS", True)
 
     validation_enabled: bool = _get_bool("VALIDATION_ENABLED", True)
     validation_fail_closed: bool = _get_bool("VALIDATION_FAIL_CLOSED", True)
-    validator_model: str = _get("VALIDATOR_MODEL", _get("ROUTER_MODEL", "groq/openai/gpt-oss-20b"))
+    validator_model: str = _get("VALIDATOR_MODEL", "groq/qwen/qwen3.8-27b")
 
     embedding_model: str = _get("EMBEDDING_MODEL", "law-ai/InLegalBERT")
     embedding_dim: int = int(_get("EMBEDDING_DIM", "768"))
@@ -94,7 +96,7 @@ class Settings(BaseModel):
     similarity_threshold: float = float(_get("SIMILARITY_THRESHOLD", "0.35"))
     weak_rerank_threshold: float = float(_get("WEAK_RERANK_THRESHOLD", "-2.0"))
     llm_timeout_seconds: float = float(_get("LLM_TIMEOUT_SECONDS", "60"))
-    llm_rate_limit_wait_seconds: float = float(_get("LLM_RATE_LIMIT_WAIT_SECONDS", "20"))
+    llm_max_wait_seconds: float = float(_get("LLM_MAX_WAIT_SECONDS", "75"))
     vector_backend: str = _get("VECTOR_BACKEND", "faiss")
     faiss_index_path: str = _data_path("FAISS_INDEX_PATH", "data/index/corpus.faiss")
     faiss_meta_path: str = _data_path("FAISS_META_PATH", "data/index/corpus_meta.parquet")

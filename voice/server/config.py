@@ -42,12 +42,10 @@ class Settings(BaseSettings):
     endpoint_extra_patience_s: float = 0.6
 
     max_history_messages: int = 14
-    summarize_after_messages: int = 20
 
     telemetry_dir: str = str(REPO_ROOT / "data" / "telemetry")
     latency_p50_target_ms: int = 800
     latency_p95_target_ms: int = 1200
-    latency_hard_ceiling_ms: int = 1500
     stage_p95_budget_ms: dict[str, int] = {
         "endpoint_ms": 250,
         "stt_final_ms": 300,

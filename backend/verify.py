@@ -4,6 +4,7 @@ import logging
 import re
 
 from config import get_settings
+from llm import when
 from retrieval import RetrievalResult
 
 log = logging.getLogger("legally.verify")
@@ -44,9 +45,19 @@ SOURCES_ONLY_NOTICES = {
         "The most relevant Supreme Court judgments are shown below, with passages quoted "
         "verbatim. Retry in a minute."
     ),
+    "unknown_authority": (
+        "The analysis named a judgment that is not among the ones found, so it has been withheld. "
+        "The most relevant Supreme Court judgments are shown below, with passages quoted verbatim. "
+        "Retry in a minute."
+    ),
     "no_answer": (
         "An analysis could not be generated at this time. The most relevant Supreme Court "
         "judgments are shown below, with passages quoted verbatim. Retry in a minute."
+    ),
+    "busy": (
+        "More is being asked than this service can handle right now, so the written analysis "
+        "could not be finished and checked. The most relevant Supreme Court judgments are shown "
+        "below, with passages quoted verbatim. Try again in about {when}."
     ),
     "check_disabled": (
         "Verification is disabled on this server, so the analysis has been withheld. The "
@@ -55,8 +66,9 @@ SOURCES_ONLY_NOTICES = {
 }
 
 
-def sources_only_notice(reason: str | None) -> str:
-    return SOURCES_ONLY_NOTICES.get(reason or "", SOURCES_ONLY_NOTICES["check_failed"])
+def sources_only_notice(reason: str | None, retry_after: float | None = None) -> str:
+    notice = SOURCES_ONLY_NOTICES.get(reason or "", SOURCES_ONLY_NOTICES["check_failed"])
+    return notice.replace("{when}", when(retry_after or 0))
 
 
 def source_passages(result: RetrievalResult, limit: int = 5) -> list[dict]:

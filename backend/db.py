@@ -2,11 +2,28 @@ from __future__ import annotations
 
 import logging
 import re
+import uuid
 from functools import lru_cache
 
 from config import get_settings
 
 log = logging.getLogger("legally.db")
+
+_MAX_DOCUMENT_CHARS = 500_000
+
+
+class StoreError(Exception):
+    def __init__(self, action: str, conversation_id: str | None = None):
+        super().__init__(action)
+        self.conversation_id = conversation_id
+
+
+def _is_uuid(value: str) -> bool:
+    try:
+        uuid.UUID(value)
+        return True
+    except ValueError:
+        return False
 
 
 @lru_cache
@@ -85,22 +102,6 @@ def persist_query(*, user_id: str, raw_text: str, prediction: dict, title: str |
         return None
 
 
-def list_history(user_id: str) -> list[dict]:
-    try:
-        sb = _client()
-        return (
-            sb.table("cases")
-            .select("*, predictions(*)")
-            .eq("user_id", user_id)
-            .order("created_at", desc=True)
-            .execute()
-            .data
-        )
-    except Exception as e:  # noqa: BLE001
-        log.error("list_history failed: %s", e)
-        return []
-
-
 def _title_from(text: str, limit: int = 60) -> str:
     t = " ".join((text or "").split())
     return (t[: limit - 1] + "…") if len(t) > limit else (t or "Untitled")
@@ -144,12 +145,61 @@ def _smart_title(text: str) -> str:
                 temperature=0.0,
                 max_tokens=512,
                 reasoning_effort="low",
+                max_wait=0,
             )
         )
         return title or _title_from(cleaned)
     except Exception as e:  # noqa: BLE001
         log.warning("smart title failed, using fallback: %s", e)
         return _title_from(cleaned)
+
+
+def document_for_saving(text: str, missing_pages: list[int], total_pages: int) -> dict:
+    clean = text[:_MAX_DOCUMENT_CHARS].replace("\x00", "").encode("utf-8", "ignore").decode("utf-8")
+    return {"text": clean, "missing_pages": missing_pages, "total_pages": total_pages}
+
+
+def _without_documents(messages: list[dict]) -> list[dict]:
+    for message in messages:
+        payload = message.get("payload")
+        if isinstance(payload, dict) and payload.pop("document", None):
+            payload["document_saved"] = True
+    return messages
+
+
+def get_document(*, user_id: str, doc_id: str) -> dict | None:
+    if not _is_uuid(doc_id):
+        return None
+    try:
+        sb = _client()
+        found = (
+            sb.table("messages")
+            .select("payload, conversation_id")
+            .eq("id", str(uuid.uuid5(uuid.UUID(doc_id), "assistant")))
+            .execute()
+            .data
+        )
+        if not found:
+            return None
+        payload = found[0].get("payload") or {}
+        owned = (
+            sb.table("conversations")
+            .select("id, session_id")
+            .eq("id", found[0]["conversation_id"])
+            .eq("user_id", user_id)
+            .execute()
+            .data
+        )
+        document = payload.get("document")
+        if not owned or not document:
+            return None
+        return {
+            **document,
+            "filename": payload.get("filename") or "document",
+            "session_id": owned[0].get("session_id") or owned[0]["id"],
+        }
+    except Exception as e:  # noqa: BLE001
+        raise StoreError("get_document failed") from e
 
 
 def record_turn(
@@ -163,9 +213,23 @@ def record_turn(
     case_id: str | None = None,
     title: str | None = None,
     session_id: str | None = None,
-) -> str | None:
+    turn_id: str | None = None,
+) -> str:
+    kept = conversation_id
+    turn = uuid.UUID(turn_id) if turn_id else uuid.uuid4()
     try:
         sb = _client()
+        if conversation_id:
+            owned = (
+                sb.table("conversations")
+                .select("id")
+                .eq("id", conversation_id)
+                .eq("user_id", user_id)
+                .execute()
+            )
+            if not owned.data:
+                log.warning("record_turn: conversation %s not owned by %s, starting a new one", conversation_id, user_id)
+                conversation_id = kept = None
         if not conversation_id:
             conv = (
                 sb.table("conversations")
@@ -179,22 +243,19 @@ def record_turn(
                 )
                 .execute()
             )
-            conversation_id = conv.data[0]["id"]
-        else:
-            owned = (
-                sb.table("conversations")
-                .select("id")
-                .eq("id", conversation_id)
-                .eq("user_id", user_id)
-                .execute()
-            )
-            if not owned.data:
-                log.warning("record_turn: conversation %s not owned by %s", conversation_id, user_id)
-                return None
+            conversation_id = kept = conv.data[0]["id"]
 
         rows = [
-            {"conversation_id": conversation_id, "role": "user", "content": user_text},
             {
+                "id": str(uuid.uuid5(turn, "user")),
+                "conversation_id": conversation_id,
+                "role": "user",
+                "content": user_text,
+                "payload": None,
+                "case_id": None,
+            },
+            {
+                "id": str(uuid.uuid5(turn, "assistant")),
                 "conversation_id": conversation_id,
                 "role": "assistant",
                 "content": assistant_text,
@@ -202,59 +263,19 @@ def record_turn(
                 "case_id": case_id,
             },
         ]
-        sb.table("messages").insert(rows).execute()
+        sb.table("messages").upsert(rows).execute()
+    except Exception as e:  # noqa: BLE001
+        raise StoreError("record_turn failed", kept) from e
+
+    try:
         from datetime import datetime, timezone
 
         sb.table("conversations").update(
             {"updated_at": datetime.now(timezone.utc).isoformat()}
         ).eq("id", conversation_id).execute()
-        return conversation_id
     except Exception as e:  # noqa: BLE001
-        log.error("record_turn failed: %s", e)
-        return conversation_id
-
-
-def list_conversations(user_id: str) -> list[dict]:
-    try:
-        return (
-            _client()
-            .table("conversations")
-            .select("id, tool, title, created_at, updated_at")
-            .eq("user_id", user_id)
-            .order("updated_at", desc=True)
-            .limit(100)
-            .execute()
-            .data
-        )
-    except Exception as e:  # noqa: BLE001
-        log.error("list_conversations failed: %s", e)
-        return []
-
-
-def get_conversation(*, user_id: str, conversation_id: str) -> dict | None:
-    try:
-        sb = _client()
-        conv = (
-            sb.table("conversations")
-            .select("*")
-            .eq("id", conversation_id)
-            .eq("user_id", user_id)
-            .execute()
-        )
-        if not conv.data:
-            return None
-        messages = (
-            sb.table("messages")
-            .select("id, role, content, payload, case_id, created_at")
-            .eq("conversation_id", conversation_id)
-            .order("created_at")
-            .execute()
-            .data
-        )
-        return {"conversation": conv.data[0], "messages": messages}
-    except Exception as e:  # noqa: BLE001
-        log.error("get_conversation failed: %s", e)
-        return None
+        log.warning("record_turn: the turn was saved but its date was not updated: %s", e)
+    return conversation_id
 
 
 def list_sessions(user_id: str) -> list[dict]:
@@ -270,8 +291,7 @@ def list_sessions(user_id: str) -> list[dict]:
             .data
         )
     except Exception as e:  # noqa: BLE001
-        log.error("list_sessions failed: %s", e)
-        return []
+        raise StoreError("list_sessions failed") from e
 
     groups: dict[str, dict] = {}
     for r in rows:
@@ -310,6 +330,8 @@ def list_sessions(user_id: str) -> list[dict]:
 
 
 def get_session(*, user_id: str, session_id: str) -> dict | None:
+    if not _is_uuid(session_id):
+        return None
     try:
         sb = _client()
         convs = (
@@ -344,21 +366,56 @@ def get_session(*, user_id: str, session_id: str) -> dict | None:
                 .execute()
                 .data
             )
-            conversations.append({**c, "messages": messages})
+            conversations.append({**c, "messages": _without_documents(messages)})
 
         title = conversations[0].get("title") or "Untitled"
         return {"session_id": session_id, "title": title, "conversations": conversations}
     except Exception as e:  # noqa: BLE001
-        log.error("get_session failed: %s", e)
-        return None
+        raise StoreError("get_session failed") from e
 
 
-def add_feedback(*, user_id: str, prediction_id: str, rating: int, note: str | None) -> bool:
+def _conversation_ids(sb, user_id: str, session_id: str) -> list[str]:
+    for column in ("session_id", "id"):
+        rows = sb.table("conversations").select("id").eq("user_id", user_id).eq(column, session_id).execute().data
+        if rows:
+            return [row["id"] for row in rows]
+    return []
+
+
+def rename_session(*, user_id: str, session_id: str, title: str) -> bool:
+    if not _is_uuid(session_id):
+        return False
     try:
-        _client().table("feedback").insert(
-            {"user_id": user_id, "prediction_id": prediction_id, "rating": rating, "note": note}
-        ).execute()
+        sb = _client()
+        ids = _conversation_ids(sb, user_id, session_id)
+        if ids:
+            sb.table("conversations").update({"title": title}).eq("user_id", user_id).in_("id", ids).execute()
+        return bool(ids)
+    except Exception as e:  # noqa: BLE001
+        raise StoreError("rename_session failed") from e
+
+
+def delete_session(*, user_id: str, session_id: str) -> bool:
+    if not _is_uuid(session_id):
+        return False
+    try:
+        sb = _client()
+        ids = _conversation_ids(sb, user_id, session_id)
+        if not ids:
+            return False
+        rows = sb.table("messages").select("case_id").in_("conversation_id", ids).execute().data
+        cases = sorted({row["case_id"] for row in rows if row.get("case_id")})
+        for i in range(0, len(cases), 100):
+            sb.table("cases").delete().eq("user_id", user_id).in_("id", cases[i : i + 100]).execute()
+        sb.table("messages").delete().in_("conversation_id", ids).execute()
+        sb.table("conversations").delete().eq("user_id", user_id).in_("id", ids).execute()
         return True
     except Exception as e:  # noqa: BLE001
-        log.error("add_feedback failed: %s", e)
-        return False
+        raise StoreError("delete_session failed") from e
+
+
+def delete_case(*, user_id: str, case_id: str) -> None:
+    try:
+        _client().table("cases").delete().eq("user_id", user_id).eq("id", case_id).execute()
+    except Exception as e:  # noqa: BLE001
+        log.warning("A case record without its matter could not be removed: %s", e)

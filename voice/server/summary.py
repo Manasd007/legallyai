@@ -25,10 +25,8 @@ async def build_summary(transcript: list[dict], state: DialogState) -> dict:
 
     s = get_settings()
     if not s.groq_api_key:
-        return {
-            "summary": "(Summary unavailable: GROQ_API_KEY not configured.)",
-            "citations": citations,
-        }
+        log.error("Summary skipped: GROQ_API_KEY is not configured")
+        return {"summary": "", "citations": citations}
 
     convo = "\n".join(f"{m['role'].upper()}: {m['content']}" for m in transcript)
     retrieval_notes = "\n".join(
@@ -64,9 +62,6 @@ async def build_summary(transcript: list[dict], state: DialogState) -> dict:
             text = resp.json()["choices"][0]["message"]["content"].strip()
     except Exception as e:  # noqa: BLE001
         log.error("Summary generation failed: %s", e)
-        text = (
-            "The written summary for this call could not be generated. "
-            "Run a full case assessment below for a written analysis of the facts."
-        )
+        text = ""
 
     return {"summary": text, "citations": citations}

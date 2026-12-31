@@ -13,8 +13,9 @@ log = logging.getLogger("legallyai.voice.session")
 
 
 class SessionHub:
-    def __init__(self, session_id: str, turn_log: TurnLog) -> None:
+    def __init__(self, session_id: str, turn_log: TurnLog, authorization: str | None = None) -> None:
         self.session_id = session_id
+        self.authorization = authorization
         self.state = DialogState(session_id=session_id)
         self.turn_log = turn_log
         self.transcript: list[dict] = []

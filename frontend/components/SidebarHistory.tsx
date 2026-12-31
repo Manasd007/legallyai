@@ -1,16 +1,14 @@
 "use client";
 
-import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { deleteJson, getJson, postJson } from "@/components/api";
 import { useAuth } from "@/components/auth";
+import { MatterRow } from "@/components/MatterRow";
 import { MATTER_SAVED, MATTER_STARTED, useSession } from "@/components/session";
-import { AnimatePresence, motion } from "framer-motion";
-import { EASE } from "@/components/motion";
-import { getJson } from "@/components/api";
-import { ScalesIcon, ChatIcon, BookIcon, DocIcon } from "@/components/ui";
+import { plainly } from "@/lib/errors";
 
-const DRAFT_TTL_MS = 45_000;
+const DRAFT_TTL_MS = 150_000;
 
 type SessionItem = {
   session_id: string;
@@ -19,27 +17,38 @@ type SessionItem = {
   tools: string[];
   conversation_count: number;
   pending?: boolean;
+  expired?: boolean;
 };
 
-const TOOL_META: Record<string, { icon: typeof ScalesIcon; label: string }> = {
-  predict: { icon: ScalesIcon, label: "Case" },
-  assistant: { icon: ChatIcon, label: "Question" },
-  statutes: { icon: BookIcon, label: "Statutes" },
-  documents: { icon: DocIcon, label: "Document" },
-};
+const TOOL_WORDS: [string, string][] = [
+  ["predict", "assessment"],
+  ["documents", "document"],
+  ["assistant", "research"],
+  ["statutes", "statutes"],
+];
+
+function toolWords(tools: string[]): string {
+  const words = TOOL_WORDS.filter(([key]) => tools.includes(key)).map(([, word]) => word);
+  const text = words.length > 1 ? `${words.slice(0, -1).join(", ")} and ${words.at(-1)}` : (words[0] ?? "");
+  return text && text[0].toUpperCase() + text.slice(1);
+}
+
+function tabFor(tools: string[]): string {
+  if (tools.length === 0 || tools.includes("predict") || tools.includes("documents")) return "assess";
+  return tools.includes("assistant") ? "ask" : "law";
+}
 
 function timeAgo(iso: string): string {
   const then = new Date(iso).getTime();
   if (Number.isNaN(then)) return "";
-  const s = Math.max(0, (Date.now() - then) / 1000);
-  if (s < 60) return "just now";
-  const m = Math.floor(s / 60);
-  if (m < 60) return `${m}m ago`;
-  const h = Math.floor(m / 60);
-  if (h < 24) return `${h}h ago`;
-  const d = Math.floor(h / 24);
-  if (d < 7) return `${d}d ago`;
-  return new Date(iso).toLocaleDateString();
+  const minutes = Math.floor(Math.max(0, Date.now() - then) / 60_000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} hr ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 7) return days === 1 ? "yesterday" : `${days} days ago`;
+  return new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
 }
 
 export function AccountPanel() {
@@ -47,32 +56,25 @@ export function AccountPanel() {
   const [email, setEmail] = useState("");
   const [sent, setSent] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   if (!enabled) {
     return (
-      <div className="px-1 text-[11px] leading-relaxed text-ink/50">
-        Sign-in is unavailable in this environment, so matters are not saved between visits.
-      </div>
+      <p className="text-[15px] leading-snug text-soft">
+        Sign-in is switched off here, so matters aren’t saved between visits.
+      </p>
     );
   }
 
-  if (!ready) return <div className="skeleton h-12 rounded-xl" />;
+  if (!ready) return null;
 
   if (user) {
     return (
-      <div className="rounded-xl bg-ink/[0.03] p-3">
-        <div className="flex items-center gap-2.5">
-          <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-ink/10 text-xs font-semibold text-ink">
-            {(user.email?.[0] || "U").toUpperCase()}
-          </span>
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-xs font-semibold text-ink/80">{user.email || "Signed in"}</span>
-            <button onClick={signOut} className="text-[11px] font-medium text-ink/45 transition hover:text-ink/80">
-              Sign out
-            </button>
-          </span>
-        </div>
+      <div className="flex items-center justify-between gap-3">
+        <span className="min-w-0 truncate text-[15px]">{user.email || "Signed in"}</span>
+        <button type="button" onClick={() => signOut()} className="plain-link min-h-[44px] shrink-0 font-semibold">
+          Sign out
+        </button>
       </div>
     );
   }
@@ -81,12 +83,12 @@ export function AccountPanel() {
     e.preventDefault();
     if (!email.trim() || busy) return;
     setBusy(true);
-    setErr(null);
+    setError(null);
     try {
       await signInWithEmail(email);
       setSent(true);
-    } catch (e2) {
-      setErr(e2 instanceof Error ? e2.message : "Couldn't send the link.");
+    } catch (failure) {
+      setError(plainly(failure, "The link couldn’t be sent. Please try again."));
     } finally {
       setBusy(false);
     }
@@ -94,72 +96,88 @@ export function AccountPanel() {
 
   if (sent) {
     return (
-      <div className="rounded-xl bg-gold-400/[0.09] p-3 text-[11px] leading-relaxed text-ink/70">
-        Check <span className="font-semibold">{email}</span> for a sign-in link. Open it on this device to continue.
-      </div>
+      <p className="text-[15px] leading-snug">
+        A sign-in link is on its way to <b className="font-semibold">{email}</b>. Open it on this device.
+      </p>
     );
   }
 
   return (
-    <div className="rounded-xl bg-ink/[0.03] p-3">
-      <div className="text-xs font-medium text-ink/45">Save your matters</div>
-      <form onSubmit={send} className="mt-2 flex flex-col gap-2">
-        <input
-          type="email"
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-          placeholder="you@email.com"
-          className="rounded-lg bg-surface px-2.5 py-1.5 text-xs text-ink shadow-[var(--elev-1)] outline-none placeholder:text-ink/40 focus:ring-2 focus:ring-gold-500/20"
-        />
-        <button type="submit" disabled={busy || !email.trim()} className="btn-primary justify-center px-3 py-1.5 text-xs">
-          {busy ? "Sending…" : "Continue with email"}
-        </button>
-      </form>
+    <form onSubmit={send} className="grid gap-2">
+      <label htmlFor="sidebar-email" className="font-semibold">
+        Sign in to save your matters
+      </label>
+      <input
+        id="sidebar-email"
+        type="email"
+        value={email}
+        onChange={(e) => setEmail(e.target.value)}
+        placeholder="you@email.com"
+        className="h-11 w-full bg-panel px-3 text-ink placeholder:text-soft"
+      />
+      <button type="submit" disabled={busy || !email.trim()} className="btn">
+        {busy ? "Sending…" : "Email me a link"}
+      </button>
       <button
-        onClick={() => signInWithGoogle().catch((e) => setErr(e.message))}
-        className="btn-ghost mt-2 w-full justify-center px-3 py-1.5 text-xs"
+        type="button"
+        onClick={() => signInWithGoogle().catch((failure) => setError(plainly(failure, "Google sign-in didn’t open. Please try again.")))}
+        className="btn-plain"
       >
         Continue with Google
       </button>
-      {err && <p className="mt-1.5 text-[11px] text-red-600/80">{err}</p>}
-    </div>
+      {error && (
+        <p role="alert" className="text-[15px] text-alert">
+          {error}
+        </p>
+      )}
+    </form>
   );
 }
 
 export function HistoryPanel({ onNavigate }: { onNavigate?: () => void }) {
   const { user, ready } = useAuth();
-  const { sessionId } = useSession();
+  const { sessionId, unsaved, unanswered, matterRenamed, matterDeleted } = useSession();
   const pathname = usePathname();
+  const router = useRouter();
+  const heading = useRef<HTMLHeadingElement>(null);
   const [items, setItems] = useState<SessionItem[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [loading, setLoading] = useState(false);
 
   const latest = useRef(0);
   const load = useCallback(() => {
     if (!user) {
       setItems(null);
+      setFailed(false);
       return;
     }
     const req = ++latest.current;
+    setLoading(true);
     getJson<{ sessions: SessionItem[] }>("/api/sessions")
       .then((d) => {
         if (req !== latest.current) return;
         const server = d.sessions || [];
+        setFailed(false);
         setItems((cur) => {
           const now = Date.now();
-          const drafts = (cur || []).filter(
-            (x) =>
-              x.pending &&
-              !server.some((s) => s.session_id === x.session_id) &&
-              now - Date.parse(x.updated_at) < DRAFT_TTL_MS,
-          );
+          const drafts = (cur || [])
+            .filter((x) => x.pending && !server.some((s) => s.session_id === x.session_id))
+            .map((x) => ({ ...x, expired: now - Date.parse(x.updated_at) > DRAFT_TTL_MS }));
           return [...drafts, ...server];
         });
       })
-      .catch(() => {
-        if (req === latest.current) setItems((cur) => cur ?? []);
+      .catch((error) => {
+        if (req !== latest.current) return;
+        console.error(error);
+        setFailed(true);
+      })
+      .finally(() => {
+        if (req === latest.current) setLoading(false);
       });
   }, [user]);
 
-  const hasPending = !!items?.some((x) => x.pending);
+  const stuck = (x: SessionItem) => x.expired || unsaved.includes(x.session_id) || unanswered.includes(x.session_id);
+  const hasPending = !failed && !!items?.some((x) => x.pending && !stuck(x));
   useEffect(() => {
     if (!hasPending) return;
     const t = setInterval(load, 3000);
@@ -174,7 +192,10 @@ export function HistoryPanel({ onNavigate }: { onNavigate?: () => void }) {
     const onStarted = (e: Event) => {
       const { sessionId: id, title } = (e as CustomEvent<{ sessionId: string; title: string }>).detail;
       setItems((cur) => {
-        if (!cur || cur.some((x) => x.session_id === id)) return cur;
+        if (!cur) return cur;
+        if (cur.some((x) => x.session_id === id)) {
+          return cur.map((x) => (x.session_id === id && x.pending ? { ...x, title } : x));
+        }
         const draft: SessionItem = {
           session_id: id,
           title,
@@ -198,69 +219,77 @@ export function HistoryPanel({ onNavigate }: { onNavigate?: () => void }) {
 
   if (!ready || !user) return null;
 
-  const TOOL_ORDER = ["predict", "documents", "assistant", "statutes"];
+  async function rename(item: SessionItem, wanted: string) {
+    const { title } = await postJson<{ title: string }>(`/api/sessions/${item.session_id}`, { title: wanted }, "PATCH");
+    setItems((cur) => cur && cur.map((x) => (x.session_id === item.session_id ? { ...x, title } : x)));
+    matterRenamed(item.session_id, item.title, title);
+  }
+
+  async function remove(item: SessionItem) {
+    await deleteJson(`/api/sessions/${item.session_id}`);
+    setItems((cur) => cur && cur.filter((x) => x.session_id !== item.session_id));
+    if (new URLSearchParams(window.location.search).get("session") === item.session_id) {
+      router.replace(window.location.pathname, { scroll: false });
+    }
+    matterDeleted(item.session_id);
+    heading.current?.focus();
+  }
+
+  const shown = items?.filter((x) => !x.pending || !stuck(x) || x.session_id === sessionId || unsaved.includes(x.session_id));
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="px-2 pb-1 text-xs font-medium text-ink/40">Recent matters</div>
-      {items === null ? (
-        <div className="space-y-1.5 px-1">
-          {[0, 1, 2].map((i) => (
-            <div key={i} className="skeleton h-9 rounded-lg" />
-          ))}
+    <div className="flex min-h-0 flex-1 flex-col pt-5">
+      <h2 ref={heading} tabIndex={-1} className="px-6 font-sans text-[15px] tracking-normal text-soft">
+        Your matters
+      </h2>
+      {failed && (
+        <div role="status" className="mt-2 px-6 text-[15px] leading-snug">
+          <p>
+            {shown
+              ? "This list couldn’t be refreshed, so it may be out of date."
+              : "Your matters couldn’t be loaded. This doesn’t mean they are lost."}
+          </p>
+          <button type="button" onClick={load} disabled={loading} className="text-link min-h-[44px]">
+            {loading ? "Trying…" : "Try again"}
+          </button>
         </div>
-      ) : items.length === 0 ? (
-        <p className="px-2 text-[11px] leading-relaxed text-ink/45">
-          Your matters will appear here. Run an assessment or ask a question to begin.
-        </p>
+      )}
+      {!shown ? (
+        !failed && (
+          <p role="status" className="mt-2 px-6 text-[15px] text-soft">
+            Loading…
+          </p>
+        )
+      ) : shown.length === 0 ? (
+        !failed && (
+          <p className="mt-2 px-6 text-[15px] leading-snug text-soft">
+            Nothing saved yet. Your first assessment or question will appear here.
+          </p>
+        )
       ) : (
-        <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto pr-1">
-          <AnimatePresence initial={false}>
-          {items.map((s) => {
-            const active = s.session_id === sessionId;
-            const tools = [...s.tools].sort((a, b) => TOOL_ORDER.indexOf(a) - TOOL_ORDER.indexOf(b));
+        <ul className="matters">
+          {shown.map((s) => {
+            const open = s.session_id === sessionId;
+            const waits = unsaved.includes(s.session_id);
+            const about = s.pending
+              ? stuck(s)
+                ? "Not saved"
+                : "Saving…"
+              : [waits ? "Latest answer not saved" : toolWords(s.tools), timeAgo(s.updated_at)].filter(Boolean).join(", ");
             return (
-              <motion.div
+              <MatterRow
                 key={s.session_id}
-                layout="position"
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: "auto" }}
-                transition={{ duration: 0.3, ease: EASE }}
-              >
-              <Link
-                href={`/workspace/assess?session=${s.session_id}`}
-                onClick={onNavigate}
-                className={`flex items-center gap-3 rounded-lg px-3 py-2.5 transition ${
-                  active ? "bg-ink/[0.07]" : "hover:bg-ink/[0.04]"
-                }`}
-              >
-                <span className="flex shrink-0 -space-x-1.5">
-                  {tools.map((t) => {
-                    const Icon = (TOOL_META[t] || TOOL_META.assistant).icon;
-                    return (
-                      <span
-                        key={t}
-                        className="grid h-6 w-6 place-items-center rounded-full bg-surface text-ink/55 ring-2 ring-parchment"
-                      >
-                        <Icon className="h-3.5 w-3.5" />
-                      </span>
-                    );
-                  })}
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-xs font-medium text-ink/80">
-                    {s.title || "Session"}
-                  </span>
-                  <span className="block text-[11px] text-ink/45">
-                    {s.pending ? <span className="shimmer-text">Saving…</span> : timeAgo(s.updated_at)}
-                  </span>
-                </span>
-              </Link>
-              </motion.div>
+                title={s.title || "Untitled matter"}
+                about={about}
+                open={open}
+                href={s.pending ? undefined : `/workspace/${tabFor(s.tools)}?session=${s.session_id}`}
+                onNavigate={onNavigate}
+                onRename={(title) => rename(s, title)}
+                onDelete={() => remove(s)}
+              />
             );
           })}
-          </AnimatePresence>
-        </div>
+        </ul>
       )}
     </div>
   );

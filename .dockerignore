@@ -1,6 +1,3 @@
-# Only backend/ goes into the image — keep the build context tiny.
-# (The voice service is a separate process with its own deploy; see
-# voice/Dockerfile. It must not ride along in the backend image.)
 frontend/
 voice/
 pipeline/
@@ -14,7 +11,11 @@ data/
 **/__pycache__/
 **/.venv/
 **/*.pyc
-backend/.env
-.env*
-!*.env.example
+**/.env
+**/.env.*
+**/*.env
+!.env.example
+**/secrets/
+**/*-service-account*.json
+**/gcp-*.json
 README.md

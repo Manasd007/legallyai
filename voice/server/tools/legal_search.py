@@ -45,16 +45,20 @@ def _compact_chunk(raw: dict, excerpt_chars: int) -> dict:
     }
 
 
-async def legal_search(query: str) -> dict[str, Any]:
+async def legal_search(query: str, authorization: str | None = None) -> dict[str, Any]:
     s = get_settings()
     started = time.perf_counter()
     try:
-        resp = await _get_client().post("/api/retrieve", json={"question": query})
+        resp = await _get_client().post(
+            "/api/retrieve",
+            json={"question": query},
+            headers={"Authorization": authorization} if authorization else {},
+        )
         resp.raise_for_status()
         data = resp.json()
     except httpx.TimeoutException:
         latency_ms = int((time.perf_counter() - started) * 1000)
-        log.warning("legal_search timeout after %dms for query=%r", latency_ms, query)
+        log.warning("legal_search timeout after %dms", latency_ms)
         return {"ok": False, "error": "timeout", "latency_ms": latency_ms}
     except Exception as e:  # noqa: BLE001
         latency_ms = int((time.perf_counter() - started) * 1000)

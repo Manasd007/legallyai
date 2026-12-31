@@ -1,8 +1,11 @@
-# Keep the build context to what the service actually runs.
 .venv/
 **/__pycache__/
 **/*.pyc
-.env
+**/.env
+**/.env.*
+**/*.env
+!**/.env.example
+**/secrets/
 data/
 evals/
 *.md

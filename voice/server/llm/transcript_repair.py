@@ -130,5 +130,5 @@ def repair(text: str) -> str:
         text = pattern.sub(replacement, text)
 
     if text != original:
-        log.info("repaired transcript: %r -> %r", original, text)
+        log.info("repaired a transcript of %d characters", len(original))
     return text

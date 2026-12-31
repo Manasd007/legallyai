@@ -1,224 +1,214 @@
 "use client";
 
-import { motion } from "framer-motion";
-import { GlidePill } from "@/components/motion";
-import { Suspense, useEffect, useState } from "react";
-import { notFound, useParams, useRouter, useSearchParams } from "next/navigation";
-import { WorkspaceShell } from "@/components/WorkspaceShell";
-import { BrandLoader } from "@/components/BrandLoader";
-import { ScalesIcon, ChatIcon, BookIcon } from "@/components/ui";
-import { useSession, type Tool } from "@/components/session";
+import { notFound, useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { getJson } from "@/components/api";
-import { AssessTab } from "@/components/tabs/AssessTab";
+import { useAuth } from "@/components/auth";
+import { MATTER_SAVED, newId, useSession, type SavedMatter, type Tool } from "@/components/session";
+import { ShelfLoading } from "@/components/shelf/Loading";
 import { AskTab } from "@/components/tabs/AskTab";
+import { AssessTab } from "@/components/tabs/AssessTab";
 import { LawTab } from "@/components/tabs/LawTab";
 import type { StoredMessage } from "@/components/tabs/types";
+import { WorkspaceLoading, WorkspaceShell } from "@/components/WorkspaceShell";
+import { plainly } from "@/lib/errors";
 
-type TabKey = "assess" | "ask" | "law";
+const TABS = [
+  { key: "assess", label: "Case assessment", short: "Assess", tool: "predict", View: AssessTab },
+  { key: "ask", label: "Legal research", short: "Research", tool: "assistant", View: AskTab },
+  { key: "law", label: "Statute finder", short: "Statutes", tool: "statutes", View: LawTab },
+] as const;
 
-const TABS: { key: TabKey; label: string; short: string; sub: string; icon: typeof ScalesIcon }[] = [
-  { key: "assess", label: "Case Assessment", short: "Assess", sub: "Outlook, factors and documents", icon: ScalesIcon },
-  { key: "ask", label: "Legal Research", short: "Research", sub: "Cited answers to questions of law", icon: ChatIcon },
-  { key: "law", label: "Statute Finder", short: "Statutes", sub: "Governing Acts and sections", icon: BookIcon },
-];
+type TabKey = (typeof TABS)[number]["key"];
 
-const TOOL_TO_TAB: Record<string, TabKey> = {
-  predict: "assess",
-  documents: "assess",
-  assistant: "ask",
-  statutes: "law",
-};
+const TAB_OF_TOOL: Record<string, TabKey> = { predict: "assess", documents: "assess", assistant: "ask", statutes: "law" };
 
-type Hydrated = {
-  sessionId: string;
-  messages: Record<TabKey, StoredMessage[]>;
-};
-
-type SessionPayload = {
+type Hydrated = { sessionId: string; messages: Record<TabKey, StoredMessage[]> };
+type SavedSession = {
   session_id: string;
   title: string | null;
-  conversations: {
-    id: string;
-    tool: string;
-    title: string | null;
-    messages: StoredMessage[];
-  }[];
+  conversations: { id: string; tool: string; messages: StoredMessage[] }[];
 };
 
 export default function WorkspaceTabPage() {
   return (
-    <Suspense fallback={<ShellLoader />}>
+    <Suspense fallback={<WorkspaceLoading />}>
       <Workspace />
     </Suspense>
   );
 }
 
-function ShellLoader() {
-  return (
-    <WorkspaceShell>
-      <div className="grid min-h-[60vh] place-items-center">
-        <BrandLoader />
-      </div>
-    </WorkspaceShell>
-  );
+function sortByTab(saved: SavedSession) {
+  const messages: Hydrated["messages"] = { assess: [], ask: [], law: [] };
+  const conversations: Partial<Record<Tool, string>> = {};
+  for (const conversation of saved.conversations) {
+    const key = TAB_OF_TOOL[conversation.tool];
+    const tab = TABS.find((t) => t.key === key);
+    if (!tab) continue;
+    messages[tab.key].push(...(conversation.messages ?? []));
+    conversations[tab.tool] = conversation.id;
+  }
+  for (const list of Object.values(messages)) list.sort((a, b) => (a.created_at < b.created_at ? -1 : 1));
+  return { messages, conversations };
 }
 
 function Workspace() {
   const router = useRouter();
-  const params = useSearchParams();
-  const routeTab = String(useParams().tab || "");
-  const { sessionId, matter, ready, newSession, loadSession } = useSession();
+  const params = useParams();
+  const wanted = useSearchParams().get("session");
+  const pathname = usePathname();
+  const routeTab = TABS.find((tab) => tab.key === params.tab)?.key;
+  if (!routeTab) notFound();
+  const shownTab = TABS.find((tab) => pathname === `/workspace/${tab.key}`)?.key ?? routeTab;
 
-  if (!TABS.some((t) => t.key === routeTab)) notFound();
-  const [active, setActive] = useState<TabKey>(routeTab as TabKey);
-  useEffect(() => {
-    setActive(routeTab as TabKey);
-  }, [routeTab]);
-  const sessionParam = params.get("session");
-
+  const { sessionId, matter, ready, enterScreen, newSession, loadSession } = useSession();
+  const { user, enabled } = useAuth();
+  const signedIn = ready && (!enabled || !!user);
+  const [screen] = useState(newId);
+  const [active, setActive] = useState<TabKey>(shownTab);
   const [hydrated, setHydrated] = useState<Hydrated | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const left = useRef<string | null>(null);
+  const tabList = useRef<HTMLDivElement>(null);
+
+  useEffect(() => setActive(shownTab), [shownTab]);
 
   useEffect(() => {
-    if (!sessionParam || sessionParam === hydrated?.sessionId) return;
-    if (sessionParam === sessionId && hydrated) return;
+    enterScreen(screen);
+    return () => enterScreen("");
+  }, [enterScreen, screen]);
 
+  useEffect(() => {
+    const onSaved = (e: Event) => {
+      const saved = (e as CustomEvent<SavedMatter[]>).detail;
+      if (!saved.some((one) => one.sessionId === sessionId && one.screen === screen)) return;
+      const { pathname: path, search } = window.location;
+      if (!path.startsWith("/workspace/") || new URLSearchParams(search).has("session")) return;
+      setHydrated({ sessionId, messages: { assess: [], ask: [], law: [] } });
+      window.history.replaceState(null, "", `${path}?session=${sessionId}`);
+    };
+    window.addEventListener(MATTER_SAVED, onSaved);
+    return () => window.removeEventListener(MATTER_SAVED, onSaved);
+  }, [sessionId, screen]);
+
+  useEffect(() => {
+    if (!signedIn) return;
+    if (wanted !== left.current) left.current = null;
+    if (!wanted && hydrated && hydrated.sessionId !== sessionId) setHydrated(null);
+    if (!wanted || wanted === hydrated?.sessionId || wanted === left.current) return;
+    if (hydrated) {
+      setHydrated(null);
+      return;
+    }
     let cancelled = false;
     setLoadError(null);
-    getJson<SessionPayload>(`/api/sessions/${sessionParam}`)
-      .then((data) => {
+    getJson<SavedSession>(`/api/sessions/${wanted}`)
+      .then((saved) => {
         if (cancelled) return;
-        const messages: Record<TabKey, StoredMessage[]> = { assess: [], ask: [], law: [] };
-        const conv: Partial<Record<Tool, string>> = {};
-        for (const c of data.conversations) {
-          const tab = TOOL_TO_TAB[c.tool];
-          if (!tab) continue;
-          messages[tab] = messages[tab].concat(c.messages || []);
-
-          const toolKey: Tool = tab === "assess" ? "predict" : tab === "ask" ? "assistant" : "statutes";
-          conv[toolKey] = c.id;
+        const { messages, conversations } = sortByTab(saved);
+        loadSession(saved.session_id, conversations, saved.title || null);
+        setHydrated({ sessionId: saved.session_id, messages });
+        const filled = TABS.find((tab) => messages[tab.key].length > 0)?.key;
+        if (filled && messages[shownTab].length === 0) {
+          setActive(filled);
+          window.history.replaceState(null, "", `/workspace/${filled}?session=${wanted}`);
         }
-
-        (Object.keys(messages) as TabKey[]).forEach((k) =>
-          messages[k].sort((a, b) => (a.created_at < b.created_at ? -1 : 1)),
-        );
-        loadSession(data.session_id, conv, data.title || null);
-        setHydrated({ sessionId: data.session_id, messages });
       })
-      .catch((e) => !cancelled && setLoadError(e instanceof Error ? e.message : "This matter could not be loaded."));
-
+      .catch((error) => {
+        if (!cancelled) setLoadError(plainly(error, "This matter couldn’t be opened. Please try again."));
+      });
     return () => {
       cancelled = true;
     };
-  }, [sessionParam, sessionId, hydrated, loadSession]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [signedIn, wanted, hydrated, loadSession, attempt]);
 
-  function tabHref(key: TabKey) {
-    return sessionParam ? `/workspace/${key}?session=${sessionParam}` : `/workspace/${key}`;
-  }
-
-  function setTab(key: TabKey) {
+  function show(key: TabKey) {
     if (key === active) return;
     setActive(key);
-    window.history.replaceState(null, "", tabHref(key));
+    window.scrollTo(0, 0);
+    window.history.replaceState(null, "", `/workspace/${key}${wanted ? `?session=${wanted}` : ""}`);
+  }
+
+  function moveTab(e: KeyboardEvent) {
+    const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    const next = (TABS.findIndex((tab) => tab.key === active) + step + TABS.length) % TABS.length;
+    show(TABS[next].key);
+    tabList.current?.querySelectorAll("button")[next].focus();
   }
 
   function startNew() {
+    left.current = wanted;
     newSession();
     setHydrated(null);
     router.replace(`/workspace/${active}`, { scroll: false });
   }
 
-  if (!ready) return <ShellLoader />;
+  if (!ready) return <WorkspaceLoading />;
 
-  const awaitingSession = !!sessionParam && hydrated?.sessionId !== sessionParam;
-
-  const initial = (tab: TabKey): StoredMessage[] | undefined =>
-    hydrated && hydrated.sessionId === sessionId ? hydrated.messages[tab] : undefined;
+  const opening = !!wanted && hydrated?.sessionId !== wanted;
 
   return (
     <WorkspaceShell>
-
-      <main
-        className="mx-auto flex min-h-screen w-full max-w-5xl flex-col px-4 py-6 sm:px-6 lg:px-8"
-      >
-
-        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-4">
-          <div
-            role="tablist"
-            aria-label="Workspace tools"
-            className="-ml-2 flex max-w-full gap-0.5 overflow-x-auto [scrollbar-width:none]"
-          >
-          {TABS.map((t) => {
-            const Icon = t.icon;
-            const on = active === t.key;
-            return (
-              <motion.button
-                key={t.key}
+      <main className="flex min-h-[calc(100svh-60px)] flex-col lg:min-h-svh">
+        <div className="flex items-center justify-between gap-x-3 px-[max(18px,3.2vw)] lg:pt-3">
+          <div ref={tabList} role="tablist" aria-label="Tools" onKeyDown={moveTab} className="tools">
+            {TABS.map((tab) => (
+              <button
+                key={tab.key}
+                type="button"
                 role="tab"
-                whileTap={{ scale: 0.96 }}
-                aria-selected={on}
-                aria-label={t.label}
-                onClick={() => setTab(t.key)}
-                className={`relative flex shrink-0 items-center gap-2 whitespace-nowrap rounded-full px-3 py-1.5 text-[13px] font-medium transition-colors duration-150 sm:px-3.5 ${
-                  on ? "text-ink" : "text-ink/50 hover:text-ink/80"
-                }`}
+                id={`tab-${tab.key}`}
+                aria-controls={`panel-${tab.key}`}
+                aria-selected={active === tab.key}
+                tabIndex={active === tab.key ? 0 : -1}
+                onClick={() => show(tab.key)}
               >
-                {on && <GlidePill id="ws-tab" className="rounded-full bg-ink/[0.07]" />}
-                <Icon className={`relative h-4 w-4 max-[379px]:hidden ${on ? "text-gold-600" : "text-ink/35"}`} />
-                <span className="relative sm:hidden">{t.short}</span>
-                <span className="relative hidden sm:inline">{t.label}</span>
-              </motion.button>
-            );
-          })}
+                <span className="sm:hidden">{tab.short}</span>
+                <span className="hidden sm:inline">{tab.label}</span>
+              </button>
+            ))}
           </div>
-          <button onClick={startNew} className="btn-quiet shrink-0">
-            <PlusIcon /> New matter
+          <button type="button" onClick={startNew} className="plain-link min-h-[44px] shrink-0 text-soft hover:text-ink max-sm:text-[15px]">
+            New matter
           </button>
         </div>
+        <h1 className={matter ? "mt-2 line-clamp-1 px-[max(18px,3.2vw)] !font-print !text-[17px] text-soft lg:sr-only" : "sr-only"}>{matter ?? "Workspace"}</h1>
 
-        {matter && (
-          <div className="mt-4 flex items-baseline gap-2">
-            <span className="text-xs font-medium text-ink/45">
-              Matter
-            </span>
-            <h1 className="line-clamp-1 font-serif text-lg font-normal text-ink">
-              {matter}
-            </h1>
-          </div>
-        )}
-
-        <div className="mt-6 flex min-h-0 flex-1 flex-col">
-          {awaitingSession ? (
-            loadError ? (
-              <p className="py-10 text-center text-sm text-ink/60">{loadError}</p>
-            ) : (
-              <div className="grid flex-1 place-items-center">
-                <BrandLoader label="Opening matter…" />
-              </div>
-            )
+        <div className="flex min-h-0 flex-1 flex-col">
+          {opening ? (
+            <div className="grid flex-1 place-items-center">
+              {loadError ? (
+                <div className="grid max-w-[30rem] justify-items-center gap-4 px-[18px] text-center">
+                  <p role="alert">{loadError}</p>
+                  <button type="button" onClick={() => setAttempt((n) => n + 1)} className="btn">
+                    Try again
+                  </button>
+                </div>
+              ) : (
+                <ShelfLoading label="Getting your matter" />
+              )}
+            </div>
           ) : (
             <div key={sessionId} className="flex min-h-0 flex-1 flex-col">
-              <div className={active === "assess" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
-                <AssessTab initialMessages={initial("assess")} />
-              </div>
-              <div className={active === "ask" ? "mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col" : "hidden"}>
-                <AskTab initialMessages={initial("ask")} />
-              </div>
-              <div className={active === "law" ? "mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col" : "hidden"}>
-                <LawTab initialMessages={initial("law")} />
-              </div>
+              {TABS.map(({ key, View }) => (
+                <div
+                  key={key}
+                  role="tabpanel"
+                  id={`panel-${key}`}
+                  aria-labelledby={`tab-${key}`}
+                  className={active === key ? "flex min-h-0 flex-1 flex-col" : "hidden"}
+                >
+                  <View initialMessages={hydrated?.sessionId === sessionId ? hydrated.messages[key] : undefined} />
+                </div>
+              ))}
             </div>
           )}
         </div>
       </main>
     </WorkspaceShell>
-  );
-}
-
-function PlusIcon() {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className="h-3.5 w-3.5" aria-hidden>
-      <path d="M12 5v14M5 12h14" />
-    </svg>
   );
 }

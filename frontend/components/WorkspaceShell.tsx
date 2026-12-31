@@ -1,219 +1,231 @@
 "use client";
 
 import Link from "next/link";
+import { Menu, PanelLeftClose, PanelLeftOpen, X } from "lucide-react";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
-import { Logo } from "@/components/ui";
-import { ThemeToggle } from "@/components/ThemeToggle";
-import { BrandLoader } from "@/components/BrandLoader";
-import { useSession } from "@/components/session";
+import { useEffect, useRef, useState } from "react";
 import { useAuth } from "@/components/auth";
+import { useSession } from "@/components/session";
 import { AccountPanel, HistoryPanel } from "@/components/SidebarHistory";
-import { useScrollLock } from "@/components/scrollLock";
+import { ShelfLoading } from "@/components/shelf/Loading";
+import { Wordmark } from "@/components/site/Header";
+import { ThemeToggle } from "@/components/ThemeToggle";
+
+const COLLAPSED = "ws-sidebar-collapsed";
 
 export function WorkspaceShell({ children }: { children: React.ReactNode }) {
- const pathname = usePathname();
- const router = useRouter();
- const { user, ready, enabled } = useAuth();
- const [open, setOpen] = useState(false);
- const [collapsed, setCollapsed] = useState(false);
+  const pathname = usePathname();
+  const router = useRouter();
+  const { user, ready, enabled, ended, leaving } = useAuth();
+  const [collapsed, setCollapsed] = useState(false);
+  const drawer = useRef<HTMLDialogElement>(null);
+  const closeDrawer = () => drawer.current?.close();
 
- useScrollLock(open);
+  useEffect(() => {
+    drawer.current?.close();
+  }, [pathname]);
 
- useEffect(() => {
- setOpen(false);
- }, [pathname]);
+  useEffect(() => {
+    try {
+      setCollapsed(localStorage.getItem(COLLAPSED) === "1");
+    } catch {}
+  }, []);
 
- useEffect(() => {
- if (!open) return;
- const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
- window.addEventListener("keydown", onKey);
- return () => window.removeEventListener("keydown", onKey);
- }, [open]);
+  function toggleCollapsed() {
+    const next = !collapsed;
+    setCollapsed(next);
+    try {
+      localStorage.setItem(COLLAPSED, next ? "1" : "0");
+    } catch {}
+  }
 
- useEffect(() => {
- try {
- setCollapsed(localStorage.getItem("ws-sidebar-collapsed") === "1");
- } catch {}
- }, []);
+  useEffect(() => {
+    if (!enabled || !ready || user) return;
+    const back = leaving ? pathname : pathname + window.location.search;
+    router.replace(`/login?next=${encodeURIComponent(back)}`);
+  }, [enabled, ready, user, leaving, pathname, router]);
 
- function toggleCollapsed() {
- setCollapsed((v) => {
- const next = !v;
- try {
- localStorage.setItem("ws-sidebar-collapsed", next ? "1" : "0");
- } catch {}
- return next;
- });
- }
-
- useEffect(() => {
- if (enabled && ready && !user) {
- router.replace(`/login?next=${encodeURIComponent(pathname)}`);
- }
- }, [enabled, ready, user, pathname, router]);
-
- if (enabled && (!ready || !user)) {
- return (
- <div className="grid min-h-screen place-items-center">
- <BrandLoader />
- </div>
- );
- }
-
- return (
- <div className="min-h-screen">
- <div className="sticky top-0 z-40 flex items-center justify-between border-b border-ink/[0.07] bg-parchment/85 px-4 py-3 backdrop-blur-md lg:hidden">
- <Logo withText textClassName="text-2xl" />
- <div className="flex items-center gap-2">
- <ThemeToggle />
- <button
- onClick={() => setOpen(true)}
- aria-label="Open workspace menu"
- className="grid h-9 w-9 place-items-center rounded-lg text-ink/60 transition hover:bg-ink/[0.05] hover:text-ink"
- >
- <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
- strokeLinecap="round" className="h-5 w-5" aria-hidden>
- <path d="M4 6h16M4 12h16M4 18h16" />
- </svg>
- </button>
- </div>
- </div>
-
- <aside
- className={`fixed inset-y-0 left-0 z-30 hidden w-72 flex-col bg-ink/[0.018] ${
- collapsed ? "lg:hidden" : "lg:flex"
- }`}
- >
- <SidebarContent onCollapse={toggleCollapsed} />
- </aside>
-
- {collapsed && (
- <button
- onClick={toggleCollapsed}
- aria-label="Show sidebar"
- title="Show sidebar"
- className="fixed left-4 top-4 z-30 hidden h-9 w-9 place-items-center rounded-lg text-ink/50 transition hover:bg-ink/[0.05] hover:text-ink lg:grid"
- >
- <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
- strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4" aria-hidden>
- <path d="M4 6h16M4 12h16M4 18h16" />
- </svg>
- </button>
- )}
-
- {open && (
- <div className="fixed inset-0 z-50 lg:hidden">
- <div className="absolute inset-0 bg-ink/40 backdrop-blur-sm" onClick={() => setOpen(false)} />
- <aside data-lenis-prevent className="absolute inset-y-0 left-0 flex w-72 max-w-[85%] flex-col overflow-y-auto bg-parchment shadow-lift">
- <SidebarContent onNavigate={() => setOpen(false)} />
- </aside>
- </div>
- )}
-
-      <div className={`relative min-h-screen ${collapsed ? "lg:pl-0" : "lg:pl-72"}`}>
-        <div
-          aria-hidden
-          className={`pointer-events-none fixed inset-y-0 right-0 z-0 bg-parchment/85 ${
-            collapsed ? "left-0" : "left-0 lg:left-72"
-          }`}
-        />
-        <div className="relative z-[1]">{children}</div>
+  if (enabled && (!ready || !user)) {
+    return (
+      <div className="grid min-h-screen place-items-center">
+        <ShelfLoading />
       </div>
- </div>
- );
+    );
+  }
+
+  return (
+    <div className="min-h-screen">
+      <div className="flex h-[60px] items-center justify-between pl-[18px] pr-2 lg:hidden">
+        <Wordmark />
+        <button
+          type="button"
+          onClick={() => drawer.current?.showModal()}
+          aria-label="Open your matters"
+          className="btn-icon"
+        >
+          <Menu className="h-6 w-6" strokeWidth={1.75} aria-hidden />
+        </button>
+      </div>
+      <dialog ref={drawer} aria-label="Your matters" className="drawer">
+        <Sidebar onNavigate={closeDrawer}>
+          <button
+            type="button"
+            onClick={closeDrawer}
+            aria-label="Close"
+            className="btn-icon"
+          >
+            <X className="h-6 w-6" strokeWidth={1.75} aria-hidden />
+          </button>
+        </Sidebar>
+      </dialog>
+
+      <aside
+        aria-label="Your matters"
+        inert={collapsed}
+        className={`fixed inset-y-0 left-0 z-30 hidden w-[288px] bg-field transition-transform duration-300 ease-out lg:block ${
+          collapsed ? "-translate-x-full" : ""
+        }`}
+      >
+        <Sidebar>
+          <button
+            type="button"
+            onClick={toggleCollapsed}
+            aria-label="Hide your matters"
+            title="Hide your matters"
+            className="btn-icon"
+          >
+            <PanelLeftClose className="h-5 w-5" strokeWidth={1.75} aria-hidden />
+          </button>
+        </Sidebar>
+      </aside>
+      {collapsed && (
+        <button
+          type="button"
+          onClick={toggleCollapsed}
+          aria-label="Show your matters"
+          title="Show your matters"
+          className="btn-icon fixed left-3 top-4 z-30 hidden lg:grid"
+        >
+          <PanelLeftOpen className="h-5 w-5" strokeWidth={1.75} aria-hidden />
+        </button>
+      )}
+      <div className={collapsed ? "lg:pl-[60px]" : "lg:pl-[288px]"}>
+        <div className="sticky top-0 z-20">
+          {enabled && ended && <SignInEnded />}
+          <NotSaved />
+        </div>
+        {children}
+      </div>
+    </div>
+  );
 }
 
-function SidebarContent({
- onNavigate,
- onCollapse,
-}: {
- onNavigate?: () => void;
- onCollapse?: () => void;
-}) {
- return (
- <div className="flex h-full flex-col gap-5 p-5">
- <div className="flex items-center justify-between">
- <Logo withText textClassName="text-2xl" />
- <div className="flex items-center gap-1">
- <span className="hidden lg:block">
- <ThemeToggle />
- </span>
- {onCollapse && (
- <button
- onClick={onCollapse}
- aria-label="Hide sidebar"
- title="Hide sidebar"
- className="hidden h-8 w-8 place-items-center rounded-lg text-ink/45 transition hover:bg-ink/[0.05] hover:text-ink lg:grid"
- >
- <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
- strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4" aria-hidden>
- <path d="M15 18l-6-6 6-6" />
- </svg>
- </button>
- )}
- </div>
- </div>
-
- <MatterPanel onNavigate={onNavigate} />
-
- <HistoryPanel onNavigate={onNavigate} />
-
- <div className="mt-auto flex flex-col gap-2">
- <AccountPanel />
- <Link
- href="/"
- onClick={onNavigate}
- className="flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-ink/55 transition hover:text-ink"
- >
- <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
- strokeLinecap="round" strokeLinejoin="round" className="h-3.5 w-3.5" aria-hidden>
- <path d="M19 12H5M12 19l-7-7 7-7" />
- </svg>
- Back to home
- </Link>
- </div>
- </div>
- );
+function SignInEnded() {
+  const { signOut } = useAuth();
+  return (
+    <div
+      role="alert"
+      className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 bg-mark px-[max(18px,3.2vw)] py-3 text-markink"
+    >
+      <p className="max-w-[46rem]">
+        <b className="font-semibold">Your sign-in has ended.</b> Copy anything you haven’t sent yet, then sign in again.
+      </p>
+      <button type="button" onClick={() => signOut(true)} className="btn">
+        Sign in again
+      </button>
+    </div>
+  );
 }
 
-function MatterPanel({ onNavigate }: { onNavigate?: () => void }) {
- const router = useRouter();
- const { matter, newSession, ready } = useSession();
+function NotSaved() {
+  const { unsaved, lost, dismissLost, saveAgain } = useSession();
+  const [saving, setSaving] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
 
- if (!ready) {
- return <div className="skeleton h-20 rounded-xl" />;
- }
+  if (!unsaved.length && !lost) return null;
 
- if (!matter) {
- return (
- <div className="px-1 text-xs leading-relaxed text-ink/50">
- <div className="text-xs font-medium text-ink/55">No active matter</div>
- <p className="mt-1">Enter the facts in any module. The matter carries across assessment, research and statutes.</p>
- </div>
- );
- }
+  async function save() {
+    setSaving(true);
+    setProblem(await saveAgain());
+    setSaving(false);
+  }
 
- function reset() {
- newSession();
- router.push("/workspace/assess");
- onNavigate?.();
- }
+  return (
+    <div
+      role="alert"
+      className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 bg-mark px-[max(18px,3.2vw)] py-3 text-markink"
+    >
+      {unsaved.length ? (
+        <>
+          <p className="max-w-[46rem]">
+            <b className="font-semibold">Your latest work isn’t saved.</b>{" "}
+            {problem ?? "Keep this page open, and try saving it again in a minute."}
+          </p>
+          <button type="button" onClick={save} disabled={saving} className="btn">
+            {saving ? "Saving…" : "Save again"}
+          </button>
+        </>
+      ) : (
+        <>
+          <p className="max-w-[46rem]">
+            <b className="font-semibold">Some of your work can’t be saved any more.</b> Copy anything you want to keep.
+          </p>
+          <button type="button" onClick={dismissLost} className="btn">
+            Close
+          </button>
+        </>
+      )}
+    </div>
+  );
+}
 
- return (
- <div className="rounded-xl bg-gold-400/[0.09] p-3.5">
- <div className="flex items-center justify-between">
- <span className="text-xs font-medium text-gold-700">
- Active matter
- </span>
- <button
- onClick={reset}
- className="text-[11px] font-medium text-ink/45 transition hover:text-ink/80"
- >
- New matter
- </button>
- </div>
- <p className="mt-1.5 line-clamp-4 text-xs leading-relaxed text-ink/75">{matter}</p>
- </div>
- );
+export function WorkspaceLoading() {
+  return (
+    <WorkspaceShell>
+      <div className="grid min-h-[70vh] place-items-center">
+        <ShelfLoading />
+      </div>
+    </WorkspaceShell>
+  );
+}
+
+function Sidebar({ onNavigate, children }: { onNavigate?: () => void; children: React.ReactNode }) {
+  return (
+    <div className="flex h-full flex-col pt-3">
+      <div className="flex items-center pl-6 pr-2">
+        <Wordmark className="mr-auto" />
+        <ThemeToggle />
+        {children}
+      </div>
+      <OpenMatter />
+      <HistoryPanel onNavigate={onNavigate} />
+      <div className="mt-auto px-6 pb-4 pt-3">
+        <AccountPanel />
+        <div className="flex gap-6 text-[15px]">
+          <Link href="/" onClick={onNavigate} className="plain-link inline-flex min-h-[44px] items-center">
+            Back to home
+          </Link>
+          <Link href="/privacy" onClick={onNavigate} className="plain-link inline-flex min-h-[44px] items-center">
+            Privacy
+          </Link>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function OpenMatter() {
+  const { user } = useAuth();
+  const { matter, ready } = useSession();
+
+  if (!ready || user) return null;
+
+  return (
+    <div className="px-6 pt-5">
+      <h2 className="font-sans text-[15px] tracking-normal text-soft">{matter ? "Open now" : "No matter open"}</h2>
+      <p className={matter ? "mt-1 line-clamp-6 font-print text-[17px] leading-snug" : "mt-1 text-[15px] leading-snug text-soft"}>
+        {matter ?? "Write down the facts in any tool and the others will use them too."}
+      </p>
+    </div>
+  );
 }

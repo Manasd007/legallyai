@@ -1,180 +1,148 @@
 "use client";
 
-import { MaskReveal } from "@/components/motion";
-import { AgentProgress, STAGES } from "@/components/Progress";
-import { useEffect, useRef, useState } from "react";
-import { Mic } from "lucide-react";
-import { ScalesIcon } from "@/components/ui";
-import { useSession } from "@/components/session";
-import { CitedCase as CitedCaseCard, TrustBadge } from "@/components/CitedCase";
-import { CheckChip, SourcesOnlyNotice, type CheckStatus } from "@/components/AnswerCheck";
+import { useRef, useState } from "react";
 import { postJson } from "@/components/api";
-import { useVoiceSession, useVoiceEnabled, type CallResult } from "@/components/voice/useVoiceSession";
-import { VoiceBar } from "@/components/voice/VoiceBar";
-import { LiveTurns } from "@/components/voice/LiveTurns";
-import { VoiceSummary } from "@/components/VoiceSummary";
+import { Progress, STAGES } from "@/components/Progress";
+import { useSession, type Saved } from "@/components/session";
+import { Composer } from "@/components/tabs/Composer";
 import { TabIntro } from "@/components/tabs/TabIntro";
+import { Asked, Failed, Reply, Turn, basisOf, type Answer } from "@/components/tabs/Turns";
 import type { StoredMessage } from "@/components/tabs/types";
+import { VoiceSummary } from "@/components/VoiceSummary";
+import { LiveTurns } from "@/components/voice/LiveTurns";
+import { useVoiceSession, type CallResult } from "@/components/voice/useVoiceSession";
+import { VoiceBar } from "@/components/voice/VoiceBar";
+import { useFollow } from "@/lib/motion";
+import { plainly } from "@/lib/errors";
 
-type Cited = {
-  case_name: string;
-  citation: string;
-  court: string;
-  year: number | null;
-  outcome: string;
-  similarity: number;
-  segment_role?: string;
-  excerpt?: string;
-  referenced?: boolean;
-};
-type Msg = {
-  role: "user" | "assistant";
-  content: string;
-  cases?: Cited[];
-  weak?: boolean;
-  caution?: boolean;
-  status?: CheckStatus;
-  sourcesOnly?: boolean;
+type Message = Answer & { role: "user" | "assistant"; voiceCitations?: string[]; spoken?: string; failed?: boolean };
 
-  voiceCitations?: string[];
-};
-
-const STARTERS = [
-  "Can an employer dismiss an employee without an inquiry?",
-  "When can a suit for specific performance of a sale agreement succeed?",
-  "What are the grounds to challenge a tax reassessment notice?",
-  "Is anticipatory bail available for economic offences?",
+const EXAMPLES = [
+  { label: "Dismissal without an inquiry", text: "Can an employer dismiss an employee without an inquiry?" },
+  { label: "Enforcing a land sale", text: "When can a suit for specific performance of a sale agreement succeed?" },
+  { label: "Tax reassessment", text: "What are the grounds to challenge a tax reassessment notice?" },
+  { label: "Bail before arrest", text: "Is anticipatory bail available for economic offences?" },
 ];
 
-function hydrate(messages: StoredMessage[]): Msg[] {
-  return messages.map((m) =>
-    m.role === "user"
-      ? { role: "user", content: m.content }
+function hydrate(messages: StoredMessage[]): Message[] {
+  return messages.map(({ role, content, payload }) =>
+    role === "user"
+      ? { role, content }
       : {
-          role: "assistant",
-          content: m.content,
-          cases: m.payload?.cited_cases,
-          weak: m.payload?.weak_retrieval,
-          caution: m.payload?.grounding_caution,
-          status: m.payload?.verification_status,
-          sourcesOnly: m.payload?.sources_only,
-          voiceCitations: m.payload?.voice_citations,
+          role,
+          content,
+          cases: payload?.cited_cases,
+          weak: payload?.weak_retrieval,
+          caution: payload?.grounding_caution,
+          status: payload?.verification_status,
+          flagged: payload?.validation?.flagged,
+          sourcesOnly: payload?.sources_only,
+          basis: basisOf(payload?.mode),
+          voiceCitations: payload?.voice_citations,
+          spoken: payload?.spoken,
         },
   );
 }
 
+const answered = ({ failed, sourcesOnly }: Message) => !failed && !sourcesOnly;
+
 export function AskTab({ initialMessages }: { initialMessages?: StoredMessage[] }) {
-  const { matter, setSituation, attach, commitConv } = useSession();
-  const [messages, setMessages] = useState<Msg[]>(() =>
-    initialMessages ? hydrate(initialMessages) : [],
-  );
+  const { matter, setSituation, attach, commitConv, keepUnsaved, matterFailed } = useSession();
+  const [messages, setMessages] = useState<Message[]>(() => hydrate(initialMessages ?? []));
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
-  const endRef = useRef<HTMLDivElement>(null);
-  const botAudioRef = useRef<HTMLAudioElement>(null);
-  const voiceEnabled = useVoiceEnabled();
-  const voice = useVoiceSession({ onComplete: (r) => absorbCall(r) });
+  const botAudio = useRef<HTMLAudioElement>(null);
+  const voice = useVoiceSession({ onComplete: (call) => absorbCall(call) });
+  const thread = useFollow<HTMLDivElement>(messages.length * 2 + (loading ? 1 : 0));
 
-  useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [messages, loading]);
+  const add = (...more: Message[]) => setMessages((was) => [...was, ...more]);
 
-  async function ask(question: string) {
-    if (!question.trim() || loading) return;
-
-    if (messages.length === 0) setSituation(question);
-    const history = messages.map((m) => ({ role: m.role, content: m.content }));
-    setMessages((m) => [...m, { role: "user", content: question }]);
+  async function ask(text: string, earlier = messages) {
+    const question = text.trim();
+    if (!question || loading) return;
+    voice.clearProblem();
+    if (earlier.length === 0) setSituation(question);
+    const history = earlier.filter(answered).map(({ role, content }) => ({ role, content }));
+    setMessages([...earlier, { role: "user", content: question }]);
     setInput("");
     setLoading(true);
     try {
       const data = await postJson<{
         answer: string;
-        cited_cases?: Cited[];
+        cited_cases?: Answer["cases"];
         weak_retrieval?: boolean;
         grounding_caution?: boolean;
-        verification_status?: CheckStatus;
+        verification_status?: Answer["status"];
         sources_only?: boolean;
-        conversation_id?: string;
-      }>("/api/chat", attach("assistant", { question, history }));
-      commitConv("assistant", data.conversation_id);
-      setMessages((m) => [
-        ...m,
-        {
-          role: "assistant",
-          content: data.answer,
-          cases: data.cited_cases,
-          weak: data.weak_retrieval,
-          caution: data.grounding_caution,
-          status: data.verification_status,
-          sourcesOnly: data.sources_only,
-        },
-      ]);
-    } catch (e) {
-      setMessages((m) => [
-        ...m,
-        { role: "assistant", content: e instanceof Error ? e.message : "Request failed." },
-      ]);
+        validation?: { flagged?: string[] };
+        mode?: string;
+      } & Saved>("/api/chat", attach("assistant", { question, history }));
+      commitConv("assistant", data);
+      add({
+        role: "assistant",
+        content: data.answer,
+        cases: data.cited_cases,
+        weak: data.weak_retrieval,
+        caution: data.grounding_caution,
+        status: data.verification_status,
+        flagged: data.validation?.flagged,
+        sourcesOnly: data.sources_only,
+        basis: basisOf(data.mode),
+      });
+    } catch (error) {
+      matterFailed();
+      add({
+        role: "assistant",
+        failed: true,
+        content: plainly(error),
+      });
     } finally {
       setLoading(false);
     }
   }
 
-  async function absorbCall({ summary, citations, firstQuestion }: CallResult) {
-    const question = firstQuestion || "Voice session";
-    if (messages.length === 0) setSituation(question);
-    setMessages((m) => [
-      ...m,
-      { role: "user", content: question },
-      { role: "assistant", content: summary, voiceCitations: citations },
-    ]);
-    try {
-      const data = await postJson<{ conversation_id?: string }>(
-        "/api/voice/record",
-        attach("assistant", { question, summary, citations, tool: "assistant" }),
-      );
-      commitConv("assistant", data.conversation_id);
-    } catch {}
+  function retryLast() {
+    const at = messages.findLastIndex((message) => message.role === "user");
+    if (at >= 0) void ask(messages[at].content, messages.slice(0, at));
   }
 
-  const voiceIdle = voice.phase === "idle";
+  async function absorbCall({ summary, citations, firstQuestion, spoken }: CallResult) {
+    const question = firstQuestion || "Voice call";
+    if (messages.length === 0) setSituation(question);
+    add({ role: "user", content: question }, { role: "assistant", content: summary, voiceCitations: citations, spoken });
+    const call = attach("assistant", { question, summary, citations, spoken, tool: "assistant" });
+    const record = () => postJson<Saved>("/api/voice/record", call);
+    try {
+      const data = await record();
+      commitConv("assistant", data);
+    } catch (error) {
+      console.error(error);
+      keepUnsaved(record);
+    }
+  }
 
-  const composer = voiceIdle ? (
-    <form
-      onSubmit={(e) => {
-        e.preventDefault();
-        ask(input);
-      }}
-      className="composer flex items-center gap-1 py-2 pl-2 pr-2"
-    >
-      <input
-        value={input}
-        onChange={(e) => setInput(e.target.value)}
-        placeholder="Ask a question of Indian law…"
-        className="flex-1 bg-transparent px-2.5 py-2 text-[15px] text-ink outline-none placeholder:text-ink/35"
-      />
-      {voiceEnabled && (
-        <button
-          type="button"
-          onClick={() => voice.start(botAudioRef.current)}
-          title="Use voice"
-          aria-label="Start a voice conversation"
-          className="grid h-9 w-9 place-items-center rounded-lg text-ink/45 transition hover:bg-ink/[0.05] hover:text-ink"
-        >
-          <Mic className="h-4 w-4" strokeWidth={1.8} aria-hidden />
-        </button>
+  const idle = voice.phase === "idle";
+  const started = messages.length > 0 || !idle;
+
+  const composer = idle ? (
+    <>
+      {voice.problem && (
+        <div className="mb-4">
+          <Failed>{voice.problem}</Failed>
+        </div>
       )}
-      <button
-        type="submit"
-        disabled={loading || !input.trim()}
-        aria-label="Send"
-        className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-brand text-onbrand transition duration-150 enabled:active:scale-90 enabled:hover:bg-brand/85 disabled:cursor-not-allowed disabled:bg-ink/10 disabled:text-ink/35"
-      >
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4" aria-hidden>
-          <path d="M12 19V5M6 11l6-6 6 6" />
-        </svg>
-      </button>
-    </form>
+      <Composer
+        value={input}
+        onChange={setInput}
+        onSend={() => ask(input)}
+        label="Your question"
+        small={started}
+        placeholder={started ? "Ask a follow-up" : "Ask about a point of law. The answer names the judgments it relies on."}
+        sendLabel="Ask"
+        canSend={!loading && input.trim().length > 0}
+        onVoice={() => voice.start(botAudio.current)}
+      />
+    </>
   ) : (
     <VoiceBar
       phase={voice.phase}
@@ -187,105 +155,47 @@ export function AskTab({ initialMessages }: { initialMessages?: StoredMessage[] 
   );
 
   return (
-    <div className="flex min-h-0 w-full flex-1 flex-col">
-      {messages.length === 0 && voiceIdle ? (
+    <div className="flex min-h-0 flex-1 flex-col">
+      {started ? (
+        <div className="work">
+          <div ref={thread} className="flex-1 space-y-9 pb-10">
+            {messages.map((message, i) => (
+              <Turn key={i}>
+                <MessageView message={message} onRetry={!loading && i === messages.length - 1 ? retryLast : undefined} />
+              </Turn>
+            ))}
+            {loading && (
+              <Turn>
+                <Progress stages={STAGES.research} />
+              </Turn>
+            )}
+            <LiveTurns turns={voice.turns} />
+          </div>
+          <div className="sticky bottom-0 z-10 -mx-2 bg-panel px-2 pb-4 pt-3">{composer}</div>
+        </div>
+      ) : (
         <TabIntro
-          title="Legal Research"
-          subtitle="Ask any question of Indian law. Every answer cites the Supreme Court judgments it relies on, and follow-ups keep the context."
+          title="What do you want to know?"
+          text={input}
           composer={composer}
           matter={matter}
           onUseMatter={() => matter && ask(matter)}
-          examples={STARTERS.map((q) => ({
-            label: q,
-            onClick: () => ask(q),
-          }))}
+          examples={EXAMPLES}
+          onExample={setInput}
         />
-      ) : (
-        <>
-
-          <div className="flex-1 space-y-4 pb-4">
-            {messages.map((m, i) => (
-              <MessageBubble key={i} msg={m} />
-            ))}
-            {loading && <AgentProgress stages={STAGES.research} />}
-
-            <LiveTurns turns={voice.turns} />
-            <div ref={endRef} />
-          </div>
-          <div className="sticky bottom-4 pt-2">{composer}</div>
-        </>
       )}
-
-      <audio ref={botAudioRef} autoPlay />
+      <audio ref={botAudio} autoPlay />
     </div>
   );
 }
 
-function MessageBubble({ msg }: { msg: Msg }) {
-  if (msg.role === "assistant" && msg.voiceCitations) {
-    return <VoiceSummary content={msg.content} citations={msg.voiceCitations} />;
-  }
-  if (msg.role === "user") {
+function MessageView({ message, onRetry }: { message: Message; onRetry?: () => void }) {
+  if (message.role === "user") return <Asked text={message.content} />;
+  if (message.failed) return <Failed onRetry={onRetry}>{message.content}</Failed>;
+  if (message.voiceCitations) {
     return (
-      <div className="flex justify-end">
-        <div className="max-w-[85%] whitespace-pre-wrap rounded-xl bg-ink/[0.06] px-4 py-2.5 text-sm leading-relaxed text-ink">
-          {msg.content}
-        </div>
-      </div>
+      <VoiceSummary content={message.content} citations={message.voiceCitations} transcript={message.spoken !== undefined} />
     );
   }
-  return (
-    <MaskReveal className="flex justify-start">
-      <div className="max-w-[92%] space-y-3">
-        {msg.sourcesOnly ? (
-          <SourcesOnlyNotice notice={msg.content} />
-        ) : (
-          <div className="whitespace-pre-wrap rounded-lg bg-surface/65 px-4 py-3 text-sm leading-relaxed text-ink/85">
-            {(msg.weak || msg.caution || msg.status) && (
-              <div className="mb-2 flex flex-wrap gap-1.5">
-                {msg.weak && (
-                  <span className="inline-flex rounded-full bg-gold-400/15 px-2.5 py-0.5 font-mono text-[11px] font-medium text-gold-700">
-                    Limited precedent
-                  </span>
-                )}
-                {msg.status ? (
-                  <CheckChip status={msg.status} />
-                ) : (
-                  msg.caution && (
-                    <span className="inline-flex rounded-full bg-gold-400/15 px-2.5 py-0.5 font-mono text-[11px] font-medium text-gold-700">
-                      Review the cited authorities
-                    </span>
-                  )
-                )}
-              </div>
-            )}
-            {msg.content}
-          </div>
-        )}
-        {msg.cases && msg.cases.length > 0 && (() => {
-          const known = msg.cases.some((c) => c.referenced !== undefined);
-          const cited = known ? msg.cases.filter((c) => c.referenced) : msg.cases;
-          const relied = !msg.sourcesOnly && cited.length > 0;
-          const ordered = known ? [...cited, ...msg.cases.filter((c) => !c.referenced)] : msg.cases;
-          return (
-          <div className="rounded-lg bg-surface/45 px-4 py-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs font-medium text-ink/55">
-                <ScalesIcon className="h-4 w-4 text-gold-600" />{" "}
-                {relied ? "Authorities cited" : "Relevant judgments"}
-              </div>
-              {relied && <TrustBadge verified={cited.length} fabricated={0} />}
-            </div>
-            <div className="mt-2.5 space-y-2">
-              {ordered.map((c, i) => (
-                <CitedCaseCard key={i} c={c} />
-              ))}
-            </div>
-          </div>
-          );
-        })()}
-      </div>
-    </MaskReveal>
-  );
+  return <Reply {...message} onRetry={onRetry} />;
 }
-

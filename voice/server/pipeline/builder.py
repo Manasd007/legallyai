@@ -137,7 +137,7 @@ def build_pipeline_worker(
         hub.tool_called(query)
         await params.llm.push_frame(TTSSpeakFrame(pick_ack(hub.language)))
         t0 = time.perf_counter()
-        result = await legal_search(query)
+        result = await legal_search(query, hub.authorization)
         hub.tool_finished(query, result, int((time.perf_counter() - t0) * 1000))
         await params.result_callback(result)
 
