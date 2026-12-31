@@ -50,6 +50,19 @@ class OcrResult:
     pages: list[OcrPage]
     translated: bool = False
     text: str = ""
+    total_pages: int = 1
+    failed_pages: list[int] = field(default_factory=list)
+
+    def page_report(self) -> dict:
+        empty = [p.page for p in self.pages if not p.text.strip()]
+        tried = {p.page for p in self.pages} | set(self.failed_pages)
+        return {
+            "total_pages": self.total_pages,
+            "pages_read": len(self.pages) - len(empty),
+            "failed_pages": self.failed_pages,
+            "skipped_pages": [n for n in range(1, self.total_pages + 1) if n not in tried],
+            "empty_pages": empty,
+        }
 
     def summary(self) -> dict:
         s = get_settings()
@@ -261,17 +274,22 @@ def ocr_image(img: bytes, mime: str = "image/png") -> OcrResult:
     return _finish([_ocr_page(img, mime, 1)])
 
 
-def ocr_pdf(data: bytes) -> OcrResult:
+def ocr_pdf(data: bytes, filetype: str = "pdf") -> OcrResult:
     import fitz
 
     s = get_settings()
     pages: list[OcrPage] = []
-    with fitz.open(stream=data, filetype="pdf") as doc:
-        n = min(len(doc), s.ocr_max_pages)
-        for i in range(n):
-            png = doc[i].get_pixmap(dpi=s.ocr_render_dpi).tobytes("png")
+    failed: list[int] = []
+    with fitz.open(stream=data, filetype=filetype) as doc:
+        total = len(doc)
+        for i in range(min(total, s.ocr_max_pages)):
             try:
+                png = doc[i].get_pixmap(dpi=s.ocr_render_dpi).tobytes("png")
                 pages.append(_ocr_page(png, "image/png", i + 1))
             except Exception as e:  # noqa: BLE001
                 log.warning("OCR failed on page %d: %s", i + 1, e)
-    return _finish(pages)
+                failed.append(i + 1)
+    result = _finish(pages)
+    result.total_pages = total
+    result.failed_pages = failed
+    return result

@@ -1,14 +1,3 @@
-# Legally AI Voice boosted legal vocabulary (context doc §4.3b).
-#
-# Two kinds of lines:
-#   1. `term` alone            → sent to Deepgram as a keyword/keyterm boost so
-#                                the STT model favors it during decoding.
-#   2. `wrong => Right Phrase` → transcript-repair substitution applied after
-#                                STT (server/llm/transcript_repair.py).
-# Lines starting with # are comments. Keep this list curated (~200 terms);
-# boosting everything boosts nothing.
-
-# ── Acts ─────────────────────────────────────────────────────
 Indian Penal Code
 IPC
 Bharatiya Nyaya Sanhita
@@ -61,7 +50,6 @@ Maternity Benefit Act
 Right to Information Act
 Environment Protection Act
 
-# ── Frequently spoken sections ───────────────────────────────
 Section 138
 Section 420
 Section 498A
@@ -113,7 +101,6 @@ Article 136
 Article 226
 Article 227
 
-# ── Court & procedure terms ──────────────────────────────────
 Supreme Court
 High Court
 Sessions Court
@@ -200,7 +187,6 @@ cause of action
 res judicata
 locus standi
 
-# ── Subject-matter terms ─────────────────────────────────────
 cheque bounce
 cheque dishonour
 legal notice
@@ -268,8 +254,6 @@ sexual harassment at workplace
 gratuity
 provident fund
 
-# ── Repair substitutions (wrong => right) ────────────────────
-# STT frequently renders these wrongly in code-switched speech.
 check bounce => cheque bounce
 check dishonor => cheque dishonour
 check dishonour => cheque dishonour

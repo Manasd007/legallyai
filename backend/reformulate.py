@@ -26,6 +26,7 @@ def reformulate(question: str) -> str:
             max_tokens=600,
             reasoning_effort="low",
             seed=get_settings().llm_seed,
+            max_wait=3,
         )
         out = (out or "").strip() or question
     except Exception as e:  # noqa: BLE001

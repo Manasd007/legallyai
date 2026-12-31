@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import logging
 
+import cache
 import chat_intake as chat_intake_mod
 import context_assembly
+from authorities import names_judgment
 from config import get_settings, load_prompt
-from llm import complete
+from llm import LLMBusy, complete, served_by
 import reformulate as reformulate_mod
 import retrieval as retrieval_mod
 import validator as validator_mod
@@ -48,24 +50,6 @@ def _dedupe_cases(result: retrieval_mod.RetrievalResult, limit: int = 5) -> list
             }
     cases = sorted(by_case.values(), key=lambda d: d["similarity"], reverse=True)
     return cases[:limit]
-
-
-_PARTY_NOISE = {"the", "and", "ors", "anr", "others", "another", "smt", "shri", "sri", "m/s", "etc", "state", "union", "india"}
-
-
-def _mentioned(answer: str, case: dict) -> bool:
-    import re
-
-    flat = re.sub(r"[^a-z0-9]", "", answer.lower())
-    cite = re.sub(r"[^a-z0-9]", "", (case.get("citation") or "").lower())
-    if cite and cite in flat:
-        return True
-    low = answer.lower()
-    for party in re.split(r"\bversus\b|\bvs?\.?\b", case.get("case_name") or "", flags=re.I):
-        words = [w for w in re.findall(r"[a-z]{3,}", party.lower()) if w not in _PARTY_NOISE]
-        if words and all(re.search(r"\b" + re.escape(w) + r"\b", low) for w in words[:2]):
-            return True
-    return False
 
 
 def _format_context(result: retrieval_mod.RetrievalResult) -> str:
@@ -128,6 +112,8 @@ def _general(question: str, history: list[dict]) -> dict:
             reasoning_effort="low",
             seed=s.llm_seed,
         ).strip()
+    except LLMBusy:
+        raise
     except Exception as e:  # noqa: BLE001
         log.error("general reply failed: %s", e)
         text = "I'm unable to answer that right now. Please try again shortly."
@@ -181,6 +167,8 @@ def _grounded(question: str, history: list[dict]) -> dict:
 
     _ERR = "I'm unable to answer that right now. Please try again shortly."
 
+    busy: list[float] = []
+
     def _draft(user: str) -> str | None:
         try:
             return complete(
@@ -192,20 +180,36 @@ def _grounded(question: str, history: list[dict]) -> dict:
                 reasoning_effort="low",
                 seed=s.llm_seed,
             ).strip()
+        except LLMBusy as e:
+            log.warning("No model was free to write the answer: %s", e)
+            busy.append(e.retry_after)
+            return None
         except Exception as e:  # noqa: BLE001
             log.error("Legal QA failed: %s", e)
             return None
 
-    text = _draft(base_user)
-    validation = validator_mod.public_view(validator_mod._pass(ok=False, skipped="no_answer"))
-
-    if text is not None:
-        crit = validator_mod.review(
+    def _review(draft: str, by: str | None) -> validator_mod.Critique:
+        return validator_mod.review(
             question=question,
             context_block=context_block,
-            draft=text,
+            draft=draft,
             result=result,
+            user_text="\n".join(h["content"] for h in history if h.get("role") == "user"),
+            earlier_text="\n".join(h["content"] for h in history if h.get("role") == "assistant"),
+            writer=by,
         )
+
+    draft_key = f"draft|{base_user}"
+    kept = cache.pop(draft_key)
+    text = kept["text"] if kept else _draft(base_user)
+    writer = kept["writer"] if kept else served_by()
+    unwritten = validator_mod._pass(
+        ok=False, skipped="busy" if busy else "no_answer", retry_after=busy[0] if busy else None
+    )
+    validation = validator_mod.public_view(unwritten)
+
+    if text is not None:
+        crit = _review(text, writer)
         validation = validator_mod.public_view(crit)
         if crit["verdict"] == "revise" and crit["ok"]:
             revise_user = (
@@ -218,29 +222,26 @@ def _grounded(question: str, history: list[dict]) -> dict:
                 "answer the question, say so. Rewrite the full answer."
             )
             revised = _draft(revise_user)
-            if revised:
-                text = revised
+            rewriter = served_by()
+            second = _review(revised, rewriter) if revised else None
+            if revised and second and validator_mod.no_worse(second, crit):
+                text, writer = revised, rewriter
+                validation = validator_mod.public_view(second)
                 validation["revised"] = True
-                crit = validator_mod.review(
-                    question=question,
-                    context_block=context_block,
-                    draft=text,
-                    result=result,
-                )
-                validation = validator_mod.public_view(crit)
-                validation["revised"] = True
+        if validation["status_reason"] == "busy":
+            cache.set(draft_key, {"text": text, "writer": writer})
 
     vstatus = validation.get("status") or "unverified"
-    sources_only = vstatus == "unverified" and s.validation_fail_closed
+    sources_only = validator_mod.must_withhold(validation)
     if sources_only:
         from verify import sources_only_notice
 
-        text = sources_only_notice(validation.get("status_reason"))
+        text = sources_only_notice(validation.get("status_reason"), validation.get("retry_after"))
     elif text is None:
         text = _ERR
 
     for c in cases:
-        c["referenced"] = (not sources_only) and _mentioned(text or "", c)
+        c["referenced"] = (not sources_only) and names_judgment(text or "", c["case_name"], c["citation"])
 
     return {
         "answer": text,

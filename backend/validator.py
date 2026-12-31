@@ -5,9 +5,10 @@ import logging
 import re
 from typing import Literal, TypedDict
 
+from authorities import unknown_authorities
 from config import get_settings, load_prompt
 from ensemble import CLASSIFIER_NO_LEAN_MARGIN, llm_outcome_to_label, outcome_to_label
-from llm import complete
+from llm import LLMBusy, complete
 from retrieval import RetrievalResult
 
 log = logging.getLogger("legally.validator")
@@ -38,10 +39,18 @@ class Critique(TypedDict):
     ok: bool
     hard_issues: list[str]
     grounding_issues: list[str]
+    reviewer_issues: list[str]
+    reviewer_objects: bool
+    unknown_authorities: list[str]
     skipped: str | None
+    retry_after: float | None
 
 
-def _pass(ok: bool = True, skipped: str | None = None) -> Critique:
+_NO_ISSUE = {"none", "no issues", "no issue", "n/a", "na", "nil", "null"}
+_DEFAULT_FEEDBACK = "Check every statement against the cases and remove or qualify anything they do not support."
+
+
+def _pass(ok: bool = True, skipped: str | None = None, retry_after: float | None = None) -> Critique:
     return {
         "verdict": "pass",
         "issues": [],
@@ -52,8 +61,18 @@ def _pass(ok: bool = True, skipped: str | None = None) -> Critique:
         "ok": ok,
         "hard_issues": [],
         "grounding_issues": [],
+        "reviewer_issues": [],
+        "reviewer_objects": False,
+        "unknown_authorities": [],
         "skipped": skipped,
+        "retry_after": retry_after,
     }
+
+
+def _texts(value: object) -> list[str]:
+    items = value if isinstance(value, list) else [value] if value else []
+    cleaned = [_clean(str(x).strip()) for x in items]
+    return [x for x in cleaned if x and x.lower().rstrip(".") not in _NO_ISSUE]
 
 
 def _claimed_direction(text: str) -> int | None:
@@ -186,7 +205,9 @@ def _findings_block(det: dict) -> str:
     return "\n".join(lines) if lines else "(no automated red flags)"
 
 
-def _llm_critique(question: str, context_block: str, draft: str, det: dict) -> Critique:
+def _llm_critique(
+    question: str, context_block: str, draft: str, det: dict, writer: str | None = None
+) -> Critique:
     if not get_settings().validation_enabled:
         return _pass(ok=False, skipped="check_disabled")
     if not (draft or "").strip():
@@ -209,28 +230,36 @@ def _llm_critique(question: str, context_block: str, draft: str, det: dict) -> C
             max_tokens=1200,
             reasoning_effort="low",
             seed=get_settings().llm_seed,
+            avoid=writer,
         )
         data = json.loads(_strip_fences(raw))
         verdict = data.get("verdict")
         if verdict not in ("pass", "revise"):
-            verdict = "pass"
+            log.warning("Validator gave no usable verdict (%r); answer is unverified.", verdict)
+            return _pass(ok=False, skipped="check_failed")
+        issues = _texts(data.get("issues"))
         conf = data.get("max_confidence")
         if conf not in _VALID_CONF:
             conf = None
         return {
             "verdict": verdict,  # type: ignore[typeddict-item]
-            "issues": [_clean(str(x).strip()) for x in (data.get("issues") or []) if str(x).strip()],
-            "unsupported_claims": [
-                _clean(str(x).strip()) for x in (data.get("unsupported_claims") or []) if str(x).strip()
-            ],
+            "issues": issues,
+            "unsupported_claims": _texts(data.get("unsupported_claims")),
             "max_confidence": conf,
-            "feedback": _clean(str(data.get("feedback", "")).strip()),
+            "feedback": _clean(str(data.get("feedback") or "").strip()),
             "checks": {},
             "ok": True,
             "hard_issues": [],
             "grounding_issues": [],
+            "reviewer_issues": list(issues),
+            "reviewer_objects": verdict == "revise",
+            "unknown_authorities": [],
             "skipped": None,
+            "retry_after": None,
         }
+    except LLMBusy as e:
+        log.warning("Reviewer is busy; answer is unverified: %s", e)
+        return _pass(ok=False, skipped="busy", retry_after=e.retry_after)
     except json.JSONDecodeError as e:
         log.warning("Validator invalid JSON; answer is unverified: %s", e)
         return _pass(ok=False, skipped="check_failed")
@@ -249,6 +278,10 @@ def review(
     llm_outcome: str | None = None,
     precedent: dict | None = None,
     classifier: dict | None = None,
+    prose: str | None = None,
+    user_text: str = "",
+    earlier_text: str = "",
+    writer: str | None = None,
 ) -> Critique:
     det = {
         "citation_outcomes": check_citation_outcomes(cited_cases or [], result),
@@ -267,6 +300,14 @@ def review(
                 f"as '{m['recorded_outcome']}'."
             )
     grounding_issues = list(hard_issues)
+    unknown = unknown_authorities(
+        draft if prose is None else prose,
+        "\n".join([context_block, *(f"{c.case_name} {c.citation}" for c in result.chunks), question, user_text]),
+        earlier_text,
+    )
+    if unknown:
+        log.warning("Draft names authorities that were not supplied: %s", unknown)
+        hard_issues.extend(f"{name} is not among the cases supplied. Remove it." for name in unknown)
     ec = det.get("ensemble_coherence", {})
     if ec.get("conflicts"):
         hard_issues.extend(ec["conflicts"])
@@ -274,28 +315,44 @@ def review(
     if not det["evidence_quality"]["ok"]:
         ceiling = _cap_confidence(ceiling or "medium", "medium")
 
-    crit = _llm_critique(question, context_block, draft, det)
+    crit = _llm_critique(question, context_block, draft, det, writer)
     crit["checks"] = det
     crit["hard_issues"] = list(hard_issues)
     crit["grounding_issues"] = grounding_issues
+    crit["unknown_authorities"] = unknown
 
-    if hard_issues:
+    if hard_issues or crit["reviewer_objects"]:
+        reviewer_says = crit["feedback"] or " ".join(crit["reviewer_issues"] + crit["unsupported_claims"])
         crit["issues"] = hard_issues + crit["issues"]
         crit["verdict"] = "revise"
-        det_feedback = " ".join(hard_issues)
-        crit["feedback"] = (det_feedback + " " + crit["feedback"]).strip()
-    else:
-        crit["verdict"] = "pass"
+        crit["feedback"] = " ".join([*hard_issues, reviewer_says]).strip() or _DEFAULT_FEEDBACK
 
     crit["max_confidence"] = ceiling
     return crit
 
 
+_STATUS_RANK = {"verified": 0, "caution": 1, "unverified": 2}
+
+
+def no_worse(new: Critique, old: Critique) -> bool:
+    return _STATUS_RANK[verification_status(new)["status"]] <= _STATUS_RANK[verification_status(old)["status"]]
+
+
+def must_withhold(validation: dict) -> bool:
+    if validation.get("status") != "unverified":
+        return False
+    return validation.get("status_reason") == "unknown_authority" or get_settings().validation_fail_closed
+
+
 def verification_status(c: Critique | None) -> dict:
+    if c and c.get("unknown_authorities"):
+        return {"status": "unverified", "reason": "unknown_authority", "flagged": []}
     if not c or not c.get("ok"):
         return {"status": "unverified", "reason": (c or {}).get("skipped") or "check_failed", "flagged": []}
-    flagged = list(c.get("grounding_issues") or []) + list(c.get("unsupported_claims") or [])
-    if flagged:
+    flagged = list(
+        dict.fromkeys([*c["grounding_issues"], *c["unsupported_claims"], *c["reviewer_issues"]])
+    )
+    if flagged or c["reviewer_objects"]:
         return {"status": "caution", "reason": "issues_remain", "flagged": flagged[:5]}
     return {"status": "verified", "reason": None, "flagged": []}
 
@@ -307,6 +364,7 @@ def public_view(c: Critique) -> dict:
         "validated": True,
         "status": vs["status"],
         "status_reason": vs["reason"],
+        "retry_after": c.get("retry_after") if vs["reason"] == "busy" else None,
         "flagged": vs["flagged"],
         "verdict": c["verdict"],
         "revised": False,

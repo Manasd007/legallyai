@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { authHeaders } from "@/components/api";
 
 type VoiceConfig = { voiceUrl: string; iceServers: RTCIceServer[] };
 
@@ -62,6 +63,7 @@ export type CallResult = {
   citations: string[];
 
   firstQuestion: string;
+  spoken?: string;
 };
 
 export type Turn = { role: "user" | "agent"; turn: number; final: string; partial: string };
@@ -70,11 +72,35 @@ export type Phase = "idle" | "connecting" | "live" | "summarizing";
 
 export const turnText = (t: Turn) => [t.final, t.partial].filter(Boolean).join(" ");
 
+const SUMMARY_WAIT_MS = 45_000;
+
+const PROBLEMS = {
+  off: "Voice isn’t available right now. You can type instead.",
+  noAnswer: "The voice service isn’t responding right now. Please try again in a minute, or type instead.",
+  cutOff: "The call was cut off. Please check your internet and try again.",
+  cutShort: "The call was cut off. What was said before that is kept above.",
+  silent: "Nothing was heard on that call. Please check your microphone and try again.",
+};
+
+function micProblem(error: unknown): string {
+  switch (error instanceof DOMException ? error.name : "") {
+    case "NotAllowedError":
+      return "Your microphone is blocked. Allow it for this site in your browser’s settings, then try again.";
+    case "NotFoundError":
+      return "No microphone was found. Connect one and try again, or type instead.";
+    case "NotReadableError":
+      return "Your microphone couldn’t be used. Close any other app that is using it, then try again.";
+  }
+  console.error(error);
+  return "Your microphone couldn’t be opened. You can type instead.";
+}
+
 const orderKey = (t: Turn) => t.turn * 2 + (t.role === "agent" ? 1 : 0);
 
 export function useVoiceSession({ onComplete }: { onComplete: (r: CallResult) => void }) {
   const [phase, setPhase] = useState<Phase>("idle");
   const [status, setStatus] = useState("");
+  const [problem, setProblem] = useState<string | null>(null);
   const [turns, setTurns] = useState<Turn[]>([]);
 
   const [level, setLevel] = useState(0);
@@ -91,6 +117,8 @@ export function useVoiceSession({ onComplete }: { onComplete: (r: CallResult) =>
   const voiceUrlRef = useRef("");
   const turnsRef = useRef<Turn[]>([]);
   turnsRef.current = turns;
+  const completeRef = useRef(onComplete);
+  completeRef.current = onComplete;
   const callRef = useRef(0);
   const dropTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -201,11 +229,55 @@ export function useVoiceSession({ onComplete }: { onComplete: (r: CallResult) =>
     });
   }
 
+  const finish = useCallback(
+    async (dropped: boolean) => {
+      const said = turnsRef.current.filter((turn) => turnText(turn));
+      const words = said.filter((turn) => turn.role === "user").map(turnText);
+      teardown();
+      setPhase("summarizing");
+      setStatus("Writing your summary…");
+
+      let summary = "";
+      let citations: string[] = [];
+      if (words.length || !said.length) {
+        try {
+          const resp = await fetch(`${voiceUrlRef.current}/api/summary/${sessionRef.current}`, {
+            method: "POST",
+            signal: AbortSignal.timeout(SUMMARY_WAIT_MS),
+          });
+          if (!resp.ok) throw new Error(`Summary request failed: ${resp.status}`);
+          const data = await resp.json();
+          summary = data.summary || "";
+          citations = data.citations || [];
+        } catch (error) {
+          console.error(error);
+        }
+      }
+
+      const kept = !!summary || words.length > 0;
+      setTurns([]);
+      setPhase("idle");
+      setStatus("");
+      setProblem(dropped ? (kept ? PROBLEMS.cutShort : PROBLEMS.cutOff) : kept ? null : PROBLEMS.silent);
+      if (!kept) return;
+      const firstQuestion = words[0] ?? "";
+      if (summary) return completeRef.current({ summary, citations, firstQuestion });
+      completeRef.current({
+        summary: said.map((turn) => `${turn.role === "user" ? "You" : "Legally AI"}: ${turnText(turn)}`).join("\n\n"),
+        citations,
+        firstQuestion,
+        spoken: words.slice(1).join("\n"),
+      });
+    },
+    [teardown],
+  );
+
   const start = useCallback(
     async (audioEl: HTMLAudioElement | null) => {
       audioElRef.current = audioEl;
 
       teardown();
+      setProblem(null);
       const call = callRef.current;
       const live = () => callRef.current === call;
 
@@ -213,7 +285,7 @@ export function useVoiceSession({ onComplete }: { onComplete: (r: CallResult) =>
       if (!live()) return;
       if (!cfg.voiceUrl) {
         setPhase("idle");
-        setStatus("Voice service isn't configured");
+        setProblem(PROBLEMS.off);
         return;
       }
       voiceUrlRef.current = cfg.voiceUrl;
@@ -229,10 +301,11 @@ export function useVoiceSession({ onComplete }: { onComplete: (r: CallResult) =>
         mic = await navigator.mediaDevices.getUserMedia({
           audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
         });
-      } catch {
+      } catch (error) {
         if (!live()) return;
         setPhase("idle");
-        setStatus("Microphone access denied");
+        setStatus("");
+        setProblem(micProblem(error));
         return;
       }
       if (!live()) {
@@ -241,16 +314,19 @@ export function useVoiceSession({ onComplete }: { onComplete: (r: CallResult) =>
       }
       micRef.current = mic;
       startLevelMeter(mic);
-      connectEvents(sessionId, cfg.voiceUrl);
 
       const lost = (why: string) => {
         if (!live()) return;
+        if (turnsRef.current.some((turn) => turn.role === "user" && turnText(turn))) return void finish(true);
         teardown();
+        setTurns([]);
         setPhase("idle");
-        setStatus(why);
+        setStatus("");
+        setProblem(why);
       };
 
       try {
+        connectEvents(sessionId, cfg.voiceUrl);
         const pc = new RTCPeerConnection({ iceServers: cfg.iceServers });
         pcRef.current = pc;
         mic.getAudioTracks().forEach((t) => pc.addTrack(t, mic));
@@ -260,11 +336,11 @@ export function useVoiceSession({ onComplete }: { onComplete: (r: CallResult) =>
         };
         pc.onconnectionstatechange = () => {
           const st = pc.connectionState;
-          if (st === "failed" || st === "closed") return lost("Connection lost");
+          if (st === "failed" || st === "closed") return lost(PROBLEMS.cutOff);
           if (st === "disconnected") {
             if (dropTimerRef.current) clearTimeout(dropTimerRef.current);
             dropTimerRef.current = setTimeout(() => {
-              if (pc.connectionState !== "connected") lost("Connection lost");
+              if (pc.connectionState !== "connected") lost(PROBLEMS.cutOff);
             }, 4000);
           } else if (st === "connected" && dropTimerRef.current) {
             clearTimeout(dropTimerRef.current);
@@ -278,15 +354,16 @@ export function useVoiceSession({ onComplete }: { onComplete: (r: CallResult) =>
 
         const resp = await fetch(`${cfg.voiceUrl}/api/offer?session_id=${sessionId}`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", ...(await authHeaders()) },
           body: JSON.stringify({ sdp: pc.localDescription!.sdp, type: pc.localDescription!.type }),
         });
         if (!resp.ok) throw new Error(String(resp.status));
         const answer = await resp.json();
         if (!live()) return;
         await pc.setRemoteDescription(answer);
-      } catch {
-        lost("Couldn't reach the voice service");
+      } catch (error) {
+        console.error(error);
+        lost(PROBLEMS.noAnswer);
         return;
       }
       if (!live()) return;
@@ -294,34 +371,12 @@ export function useVoiceSession({ onComplete }: { onComplete: (r: CallResult) =>
       setPhase("live");
       setStatus("Listening");
     },
-    [teardown, upsert],
+    [teardown, upsert, finish],
   );
 
-  const stop = useCallback(async () => {
-    const firstQuestion = turnsRef.current.find((t) => t.role === "user" && t.final)?.final || "";
-    teardown();
-    setPhase("summarizing");
-    setStatus("Writing your summary…");
+  const stop = useCallback(() => finish(false), [finish]);
 
-    let result: CallResult | null = null;
-    try {
-      const resp = await fetch(`${voiceUrlRef.current}/api/summary/${sessionRef.current}`, {
-        method: "POST",
-      });
-      if (resp.ok) {
-        const data = await resp.json();
-        if (data.summary) {
-          result = { summary: data.summary, citations: data.citations || [], firstQuestion };
-        }
-      }
-    } catch {
-    }
-
-    setTurns([]);
-    setPhase("idle");
-    setStatus("");
-    if (result) onComplete(result);
-  }, [onComplete, teardown]);
+  const clearProblem = useCallback(() => setProblem(null), []);
 
   const cancel = useCallback(() => {
     teardown();
@@ -330,5 +385,5 @@ export function useVoiceSession({ onComplete }: { onComplete: (r: CallResult) =>
     setStatus("");
   }, [teardown]);
 
-  return { phase, status, turns, level, agentSpeaking, start, stop, cancel };
+  return { phase, status, problem, clearProblem, turns, level, agentSpeaking, start, stop, cancel };
 }

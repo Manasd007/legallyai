@@ -1,17 +1,22 @@
 "use client";
 
-import { useState } from "react";
-import { DocIcon, ShieldCheckIcon } from "@/components/ui";
-import { BrandLoader } from "@/components/BrandLoader";
+import { ShieldAlert } from "lucide-react";
+import { useState, type ReactNode } from "react";
+import { UncheckedNote } from "@/components/AnswerCheck";
 import { postJson } from "@/components/api";
+import { UnreadPages, type PageReport } from "@/components/UnreadPages";
+import { plainly } from "@/lib/errors";
 
-export type Party = { name: string; role: string };
-export type KeyDate = { label: string; date: string };
-export type KeyPoint = { heading: string; detail: string };
-export type Deadline = { action: string; due: string; urgency: "critical" | "important" | "routine" };
-export type Amount = { label: string; amount: string };
-export type Option = { option: string; detail: string };
-export type Term = { term: string; definition: string };
+type Deadline = { action: string; due: string; urgency: "critical" | "important" | "routine" };
+type OcrQuality = {
+  engines: string[];
+  pages: number;
+  mean_confidence: number | null;
+  low_confidence_lines: { page: number; text: string; confidence: number }[];
+  low_confidence_count: number;
+  translated: boolean;
+};
+
 export type Analysis = {
   doc_id: string;
   filename: string;
@@ -20,14 +25,14 @@ export type Analysis = {
   title: string;
   summary: string;
   your_position: string;
-  parties: Party[];
-  key_dates: KeyDate[];
+  parties: { name: string; role: string }[];
+  key_dates: { label: string; date: string }[];
   deadlines: Deadline[];
-  amounts: Amount[];
-  key_points: KeyPoint[];
-  glossary: Term[];
+  amounts: { label: string; amount: string }[];
+  key_points: { heading: string; detail: string }[];
+  glossary: { term: string; definition: string }[];
   obligations: string[];
-  your_options: Option[];
+  your_options: { option: string; detail: string }[];
   recommended_actions: string[];
   risks_or_flags: string[];
   governing_law: string;
@@ -37,432 +42,297 @@ export type Analysis = {
   truncated: boolean;
   ocr: boolean;
   ocr_quality?: OcrQuality | null;
+  page_report?: PageReport | null;
+  failed?: boolean;
+  document_saved?: boolean;
 };
 
-export type OcrQuality = {
-  engines: string[];
-  pages: number;
-  mean_confidence: number | null;
-  low_confidence_lines: { page: number; text: string; confidence: number }[];
-  low_confidence_count: number;
-  translated: boolean;
-};
+const HEADING = "font-show text-[clamp(26px,2.4vw,34px)] leading-tight";
 
 export function DocAnalysisView({ analysis }: { analysis: Analysis }) {
+  const named = analysis.title && analysis.title !== analysis.filename;
+  const title = (named ? analysis.title : analysis.document_type) || analysis.filename;
+  const repeats = title.toLowerCase() === analysis.document_type?.toLowerCase();
+  const { recommended_actions: actions, your_options: options, key_points: points, obligations, risks_or_flags: risks } = analysis;
   return (
-    <div className="space-y-5">
-      <DocHeader analysis={analysis} />
-      {analysis.injection_warning && <InjectionNotice text={analysis.injection_warning} />}
-      {analysis.ocr && analysis.ocr_quality && <OcrReviewNotice quality={analysis.ocr_quality} />}
-      <WhereYouStand analysis={analysis} />
-      <Deadlines items={analysis.deadlines} />
-      <Summary analysis={analysis} />
-      <FactsGrid analysis={analysis} />
-      <KeyPoints points={analysis.key_points} />
-      <RecommendedActions steps={analysis.recommended_actions} />
-      <YourOptions options={analysis.your_options} />
-      <ObligationsRisks analysis={analysis} />
-      <LegalTerms docId={analysis.doc_id} glossary={analysis.glossary} />
-    </div>
-  );
-}
-
-function DocHeader({ analysis }: { analysis: Analysis }) {
-  return (
-    <div className="flex flex-wrap items-center gap-3">
-      <span className="grid h-10 w-10 place-items-center rounded-lg bg-surface text-ink/70">
-        <DocIcon className="h-5 w-5" />
-      </span>
-      <div>
-        <div className="font-semibold text-ink">{analysis.title || analysis.filename}</div>
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink/55">
+    <article className="space-y-[clamp(32px,4vw,56px)]">
+      {analysis.injection_warning && (
+        <p role="alert" className="flex max-w-[50rem] gap-3 bg-mark px-5 py-4 text-markink">
+          <ShieldAlert className="h-6 w-6 shrink-0" strokeWidth={1.8} aria-hidden />
           <span>
-            {analysis.document_type}, {analysis.char_count.toLocaleString()} characters
+            <b className="font-semibold">Be careful with this file.</b> {analysis.injection_warning}
           </span>
-          {analysis.ocr && (
-            <span className="rounded-full bg-gold-400/15 px-2 py-0.5 font-mono text-[11px] font-medium text-gold-700">
-              Read via OCR
-            </span>
+        </p>
+      )}
+
+      <UnreadPages report={analysis.page_report} />
+
+      <div className="grid gap-x-[clamp(28px,4vw,64px)] gap-y-10 xl:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
+        <div className="min-w-0 space-y-6">
+          <div>
+            <h2 className="text-[clamp(32px,4vw,56px)] leading-[1.03]">{title}</h2>
+            <p className="mt-2 text-soft">
+              {repeats ? analysis.filename : analysis.document_type}, {analysis.char_count.toLocaleString("en-IN")} characters.
+              {analysis.ocr && " It was a scan or a photo, so the text was read by computer."}
+              {analysis.truncated && " It is long, so only the first part was read."}
+            </p>
+          </div>
+          <p className="max-w-[44rem] text-[18px] leading-[1.55]">{analysis.summary}</p>
+          <UncheckedNote>One model read this document. Compare dates and amounts with the paper itself.</UncheckedNote>
+          {analysis.ocr && analysis.ocr_quality && <ScanNotice quality={analysis.ocr_quality} />}
+          {analysis.your_position && (
+            <section className="max-w-[44rem]">
+              <h3 className={HEADING}>Where this leaves you</h3>
+              <p className="mt-2 font-print text-[clamp(20px,1.6vw,24px)] leading-[1.45]">{analysis.your_position}</p>
+              {analysis.confidence && (
+                <p className="mt-2 text-[15px] text-soft">How sure the reading is: {analysis.confidence}.</p>
+              )}
+            </section>
           )}
-          {analysis.truncated && <span>Long document: the first portion was analysed.</span>}
         </div>
+        <FactSheet analysis={analysis} />
       </div>
+
+      {analysis.deadlines.length > 0 && <Deadlines items={analysis.deadlines} />}
+
+      {(actions.length > 0 || options.length > 0) && (
+        <div className="grid gap-x-[clamp(28px,4vw,64px)] gap-y-10 xl:grid-cols-2">
+          {actions.length > 0 && (
+            <section>
+              <h3 className={HEADING}>What to do next</h3>
+              <p className="mt-1 text-soft">The most pressing first. Check them with an advocate.</p>
+              <ol className="mt-4 list-decimal space-y-2.5 pl-6 text-[18px] marker:font-semibold">
+                {actions.map((step) => (
+                  <li key={step} className="pl-1.5">
+                    {step}
+                  </li>
+                ))}
+              </ol>
+            </section>
+          )}
+          {options.length > 0 && (
+            <section>
+              <h3 className={HEADING}>What you could do</h3>
+              <p className="mt-1 text-soft">Going only by this document. These are options, not advice.</p>
+              <Pairs pairs={options.map((o) => [o.option, o.detail])} />
+            </section>
+          )}
+        </div>
+      )}
+
+      {(points.length > 0 || obligations.length > 0 || risks.length > 0) && (
+        <div className="factor-columns border-t-2 border-ink">
+          {risks.length > 0 && (
+            <section className="py-5">
+              <h3 className={HEADING}>Watch out for</h3>
+              <Points items={risks} />
+            </section>
+          )}
+          {obligations.length > 0 && (
+            <section className="py-5">
+              <h3 className={HEADING}>What you have to do under it</h3>
+              <Points items={obligations} />
+            </section>
+          )}
+          {points.length > 0 && (
+            <section className="py-5">
+              <h3 className={HEADING}>What it says</h3>
+              <Pairs pairs={points.map((p) => [p.heading, p.detail])} />
+            </section>
+          )}
+        </div>
+      )}
+
+      {analysis.glossary.length > 0 && <Terms docId={analysis.doc_id} glossary={analysis.glossary} />}
+    </article>
+  );
+}
+
+function Points({ items }: { items: string[] }) {
+  return (
+    <ul className="mt-3 list-disc space-y-2 pl-5">
+      {items.map((item) => (
+        <li key={item}>{item}</li>
+      ))}
+    </ul>
+  );
+}
+
+function Pairs({ pairs }: { pairs: [string, string][] }) {
+  return (
+    <ul className="mt-4 space-y-4">
+      {pairs.map(([name, detail]) => (
+        <li key={name + detail}>
+          {name && <h4 className="font-semibold">{name}</h4>}
+          {detail && <p className="text-soft">{detail}</p>}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function FactSheet({ analysis }: { analysis: Analysis }) {
+  const { parties, key_dates: dates, amounts, governing_law: law } = analysis;
+  if (!parties.length && !dates.length && !amounts.length && !law) return null;
+  return (
+    <div className="paper self-start bg-panel px-[clamp(18px,2.2vw,32px)] py-6">
+      {parties.length > 0 && (
+        <SheetPart title="Who is in it">
+          {parties.map((party) => (
+            <li key={party.name + party.role}>
+              <span className="font-semibold">{party.name}</span>
+              {party.role && <span className="block text-soft">{party.role}</span>}
+            </li>
+          ))}
+        </SheetPart>
+      )}
+      {dates.length > 0 && (
+        <SheetPart title="Dates">
+          {dates.map((date) => (
+            <SheetRow key={date.label + date.date} name={date.label || "Date"} value={date.date} />
+          ))}
+        </SheetPart>
+      )}
+      {amounts.length > 0 && (
+        <SheetPart title="Money">
+          {amounts.map((money) => (
+            <SheetRow key={money.label + money.amount} name={money.label || "Amount"} value={money.amount} />
+          ))}
+        </SheetPart>
+      )}
+      {law && (
+        <SheetPart title="The law it is under">
+          <li>{law}</li>
+        </SheetPart>
+      )}
     </div>
   );
 }
 
-function Summary({ analysis }: { analysis: Analysis }) {
+function SheetPart({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <div className="panel">
-      <span className="inline-flex items-center gap-2 rounded-lg bg-ink/5 px-3 py-1 text-xs font-medium text-ink/60">
-        {analysis.document_type}
-      </span>
-      <p className="mt-3 leading-relaxed text-ink/80">{analysis.summary}</p>
-    </div>
+    <section className="border-b border-line py-4 first:pt-0 last:border-b-0 last:pb-0">
+      <h3 className="text-[15px] font-semibold text-soft">{title}</h3>
+      <ul className="mt-2 space-y-2 font-print text-[18px] leading-snug">{children}</ul>
+    </section>
   );
 }
 
-function FactsGrid({ analysis }: { analysis: Analysis }) {
-  const hasParties = analysis.parties.length > 0;
-  const hasDates = analysis.key_dates.length > 0;
-  const hasAmounts = analysis.amounts.length > 0;
-  const hasLaw = !!analysis.governing_law;
-  if (!hasParties && !hasDates && !hasAmounts && !hasLaw) return null;
-
+function SheetRow({ name, value }: { name: string; value: string }) {
   return (
-    <div className="grid gap-4 sm:grid-cols-2">
-      {hasParties && (
-        <div className="panel min-w-0">
-          <h3 className="text-xs font-medium text-ink/55">Parties</h3>
-          <ul className="mt-3 space-y-3">
-            {analysis.parties.map((p, i) => (
-              <li key={i} className="text-sm leading-snug">
-                <div className="font-medium text-ink">{p.name}</div>
-                {p.role && (
-                  <div className="mt-0.5 text-ink/55">{p.role}</div>
-                )}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-      {hasDates && (
-        <div className="panel min-w-0">
-          <h3 className="text-xs font-medium text-ink/55">Key dates</h3>
-          <ul className="mt-3 space-y-3">
-            {analysis.key_dates.map((d, i) => (
-              <li
-                key={i}
-                className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-4 text-sm"
-              >
-                <span className="text-ink/70">{d.label || "Date"}</span>
-                <span className="shrink-0 text-right font-medium tabular-nums text-ink">{d.date}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-      {hasAmounts && (
-        <div className="panel min-w-0">
-          <h3 className="text-xs font-medium text-ink/55">Amounts</h3>
-          <ul className="mt-3 space-y-3">
-            {analysis.amounts.map((a, i) => (
-              <li
-                key={i}
-                className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-4 text-sm"
-              >
-                <span className="text-ink/70">{a.label || "Amount"}</span>
-                <span className="shrink-0 text-right font-semibold tabular-nums text-ink">{a.amount}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-      {hasLaw && (
-        <div className={`panel min-w-0 ${hasAmounts ? "" : "sm:col-span-2"}`}>
-          <h3 className="text-xs font-medium text-ink/55">Governing law</h3>
-          <p className="mt-3 text-sm leading-relaxed text-ink/80">{analysis.governing_law}</p>
-        </div>
-      )}
-    </div>
+    <li className="flex flex-wrap items-baseline justify-between gap-x-5">
+      <span>{name}</span>
+      <span className="font-semibold">{value}</span>
+    </li>
   );
 }
 
-function WhereYouStand({ analysis }: { analysis: Analysis }) {
-  if (!analysis.your_position) return null;
-  return (
-    <div className="panel border-gold-500/25 bg-gold-400/[0.05]">
-      <div className="flex items-center justify-between gap-3">
-        <span className="text-xs font-medium text-gold-700">
-          Position
-        </span>
-        {analysis.confidence && <ConfidenceTag confidence={analysis.confidence} />}
-      </div>
-      <p className="mt-2 font-serif text-lg leading-relaxed text-ink sm:text-xl">
-        {analysis.your_position}
-      </p>
-    </div>
-  );
-}
-
-function ConfidenceTag({ confidence }: { confidence: string }) {
-  const map: Record<string, string> = {
-    high: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
-    medium: "bg-gold-400/15 text-gold-700",
-    low: "bg-ink/5 text-ink/60",
-  };
-  return (
-    <span
-      className={`shrink-0 rounded-full border-2 border-current px-2 py-0.5 font-mono text-[11px] font-medium ${
-        map[confidence] ?? map.low
-      }`}
-    >
-      {confidence} confidence
-    </span>
-  );
-}
-
-const URGENCY: Record<Deadline["urgency"], { label: string; cls: string; dot: string }> = {
-  critical: { label: "Critical", cls: "border-red-500/50 bg-red-500/[0.06]", dot: "bg-red-500" },
-  important: { label: "Important", cls: "border-gold-500/50 bg-gold-400/[0.07]", dot: "bg-gold-500" },
-  routine: { label: "Routine", cls: "border-ink/25 bg-surface/60", dot: "bg-ink/40" },
-};
+const URGENCY = { critical: "Urgent", important: "Important", routine: "Routine" };
 
 function Deadlines({ items }: { items: Deadline[] }) {
-  if (!items || items.length === 0) return null;
   return (
-    <div className="panel">
-      <h2 className="font-serif text-lg font-semibold text-ink">Deadlines &amp; time limits</h2>
-      <p className="mt-1 text-xs text-ink/55">
-        Act on these in time, missing them can have legal consequences.
-      </p>
-      <div className="mt-4 space-y-2.5">
-        {items.map((d, i) => {
-          const u = URGENCY[d.urgency] ?? URGENCY.important;
-          return (
-            <div key={i} className={`flex items-start gap-3 rounded-[10px] border p-3.5 ${u.cls}`}>
-              <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${u.dot}`} />
-              <div className="min-w-0 flex-1">
-                <div className="text-sm font-medium text-ink">{d.action}</div>
-                {d.due && <div className="mt-0.5 text-xs text-ink/65">{d.due}</div>}
-              </div>
-              <span
-                className={`shrink-0 rounded-full border-2 border-current px-2 py-0.5 font-mono text-[11px] font-medium ${
-                  d.urgency === "critical"
-                    ? "bg-red-500/10 text-red-600 dark:text-red-400"
-                    : d.urgency === "routine"
-                    ? "bg-ink/5 text-ink/55"
-                    : "bg-gold-400/15 text-gold-700"
-                }`}
-              >
-                {u.label}
-              </span>
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
-}
-
-function RecommendedActions({ steps }: { steps: string[] }) {
-  if (!steps || steps.length === 0) return null;
-  return (
-    <div className="panel border-gold-500/25 bg-gold-400/[0.05]">
-      <h2 className="font-serif text-lg font-semibold text-ink">Recommended next steps</h2>
-      <p className="mt-1 text-xs text-ink/60">
-        Practical steps based on this document, in priority order. Worth confirming with an advocate.
-      </p>
-      <ol className="mt-4 space-y-2.5 text-sm text-ink/80">
-        {steps.map((step, i) => (
-          <li key={i} className="flex gap-3">
-            <span className="mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full bg-gold-500/20 text-[11px] font-semibold text-gold-700">
-              {i + 1}
+    <section className="bg-mark px-[clamp(18px,3vw,44px)] py-7 text-markink">
+      <h3 className={HEADING}>Time limits</h3>
+      <p className="mt-1">Missing one of these can have legal consequences. Check each date against the paper itself.</p>
+      <ul className="mt-4">
+        {items.map((item) => (
+          <li
+            key={item.action + item.due}
+            className="grid gap-x-8 border-t border-current/30 py-3 md:grid-cols-[minmax(9rem,1fr)_3fr_auto]"
+          >
+            <span className="font-print text-[20px] font-semibold leading-snug">{item.due || "No date given"}</span>
+            <span className="text-[18px]">{item.action}</span>
+            <span className={item.urgency === "critical" ? "font-semibold" : ""}>
+              {URGENCY[item.urgency] ?? URGENCY.important}
             </span>
-            <span className="leading-relaxed">{step}</span>
-          </li>
-        ))}
-      </ol>
-    </div>
-  );
-}
-
-function YourOptions({ options }: { options: Option[] }) {
-  if (!options || options.length === 0) return null;
-  return (
-    <div className="panel">
-      <h2 className="font-serif text-lg font-semibold text-ink">Options</h2>
-      <p className="mt-1 text-xs text-ink/55">
-        Routes open to you on the face of this document, things to consider, not directions.
-      </p>
-      <ul className="mt-4 divide-y divide-ink/10">
-        {options.map((o, i) => (
-          <li key={i} className="py-3 first:pt-0 last:pb-0">
-            <div className="text-sm font-medium text-ink">{o.option}</div>
-            {o.detail && <p className="mt-0.5 text-xs leading-relaxed text-ink/65">{o.detail}</p>}
           </li>
         ))}
       </ul>
-    </div>
+    </section>
   );
 }
 
-function InjectionNotice({ text }: { text: string }) {
-  return (
-    <div className="flex items-start gap-3 rounded-[10px] border border-red-500/40 bg-red-500/[0.06] p-4">
-      <ShieldCheckIcon className="mt-0.5 h-5 w-5 shrink-0 text-red-600 dark:text-red-400" />
-      <div className="text-sm leading-relaxed text-ink/80">
-        <span className="font-semibold text-ink">Security note. </span>
-        {text}
-      </div>
-    </div>
-  );
-}
-
-function OcrReviewNotice({ quality }: { quality: OcrQuality }) {
-  const [open, setOpen] = useState(false);
-  const usedAi = quality.engines.includes("vision_llm");
-  const weak = quality.low_confidence_count;
-  if (weak === 0 && !usedAi && !quality.translated) return null;
+function ScanNotice({ quality }: { quality: OcrQuality }) {
+  const readByAi = quality.engines.includes("vision_llm");
+  const unclear = quality.low_confidence_count;
+  if (unclear === 0 && !readByAi && !quality.translated) return null;
+  const more = unclear - quality.low_confidence_lines.length;
 
   return (
-    <div className="rounded-[10px] border border-gold-500/50 bg-gold-400/[0.08] p-4 text-sm leading-relaxed text-ink/80">
-      <span className="font-semibold text-ink">Check this against your original. </span>
-      {weak > 0 && (
-        <>
-          {weak === 1 ? "One line was" : `${weak} lines were`} hard to read in your scan.{" "}
-        </>
-      )}
-      {usedAi && "Some pages were read by an AI model, which can make small mistakes. "}
-      {quality.translated && "The text was translated into English before analysis. "}
-      Before relying on any amount, date, name or section number below, compare it with the
-      document itself.
-      {weak > 0 && (
-        <div className="mt-2">
-          <button
-            type="button"
-            onClick={() => setOpen((v) => !v)}
-            className="text-xs font-medium text-gold-700 underline underline-offset-2"
-          >
-            {open ? "Hide" : "Show"} unclear lines
-          </button>
-          {open && (
-            <ul className="mt-2 space-y-1 font-mono text-xs text-ink/70">
-              {quality.low_confidence_lines.map((l, i) => (
-                <li key={i}>
-                  <span className="text-ink/45">Page {l.page}, {Math.round(l.confidence * 100)}% confidence: </span>
-                  {l.text}
-                </li>
-              ))}
-              {weak > quality.low_confidence_lines.length && (
-                <li className="text-ink/45">…and {weak - quality.low_confidence_lines.length} more</li>
-              )}
-            </ul>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function KeyPoints({ points }: { points: KeyPoint[] }) {
-  if (points.length === 0) return null;
-  return (
-    <div className="panel">
-      <h2 className="font-serif text-lg font-semibold text-ink">Key terms</h2>
-      <div className="mt-4 divide-y divide-ink/10">
-        {points.map((p, i) => (
-          <div key={i} className="py-3 first:pt-0 last:pb-0">
-            {p.heading && <div className="font-semibold text-ink">{p.heading}</div>}
-            <p className="mt-0.5 text-sm leading-relaxed text-ink/75">{p.detail}</p>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function ObligationsRisks({ analysis }: { analysis: Analysis }) {
-  const { obligations, risks_or_flags } = analysis;
-  if (obligations.length === 0 && risks_or_flags.length === 0) return null;
-  return (
-    <div className="grid gap-3 sm:grid-cols-2">
-      {obligations.length > 0 && (
-        <div className="panel">
-          <h3 className="text-sm font-semibold text-ink">Obligations</h3>
-          <ul className="mt-3 space-y-2 text-sm text-ink/75">
-            {obligations.map((o, i) => (
-              <li key={i} className="flex gap-2">
-                <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-ink/40" />
-                {o}
+    <div className="max-w-[44rem] bg-field px-5 py-4">
+      <p>
+        <b className="font-semibold">Check this against your original.</b>{" "}
+        {unclear > 0 && `${unclear === 1 ? "One line was" : `${unclear} lines were`} hard to read. `}
+        {readByAi && "Some pages were read by an AI model, which can make small mistakes. "}
+        {quality.translated && "The text was translated into English first. "}
+        Compare every amount, date, name and section number with the paper before you rely on it.
+      </p>
+      {unclear > 0 && (
+        <details className="mt-2">
+          <summary className="text-link min-h-[44px] w-fit cursor-pointer">Show the unclear lines</summary>
+          <ul className="mt-2 space-y-1.5 font-print">
+            {quality.low_confidence_lines.map((line) => (
+              <li key={`${line.page}${line.text}`}>
+                <span className="text-soft">
+                  Page {line.page}, {Math.round(line.confidence * 100)}% sure:
+                </span>{" "}
+                {line.text}
               </li>
             ))}
+            {more > 0 && <li className="text-soft">And {more} more.</li>}
           </ul>
-        </div>
-      )}
-      {risks_or_flags.length > 0 && (
-        <div className="panel border-gold-500/25 bg-gold-400/[0.05]">
-          <h3 className="flex items-center gap-2 text-sm font-semibold text-ink">
-            <ShieldCheckIcon className="h-4 w-4 text-gold-600" /> Worth attention
-          </h3>
-          <ul className="mt-3 space-y-2 text-sm text-ink/75">
-            {risks_or_flags.map((r, i) => (
-              <li key={i} className="flex gap-2">
-                <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-gold-500" />
-                {r}
-              </li>
-            ))}
-          </ul>
-        </div>
+        </details>
       )}
     </div>
   );
 }
 
-function LegalTerms({ docId, glossary }: { docId: string; glossary: Term[] }) {
-  const [loading, setLoading] = useState(false);
-  const [answer, setAnswer] = useState<{ term: string; explanation: string } | null>(null);
+function Terms({ docId, glossary }: { docId: string; glossary: Analysis["glossary"] }) {
+  const [open, setOpen] = useState<{ term: string; text?: string } | null>(null);
 
-  async function explain(t: string) {
-    const q = t.trim();
-    if (!q || loading) return;
-    setLoading(true);
-    setAnswer(null);
-    try {
-      const d = await postJson<{ term: string; explanation: string }>("/api/doc/term", {
-        doc_id: docId,
-        term: q,
-      });
-      setAnswer(d);
-    } catch (e) {
-      setAnswer({ term: q, explanation: e instanceof Error ? e.message : "Couldn't explain that." });
-    } finally {
-      setLoading(false);
+  async function explain(term: string) {
+    if (open?.term === term) {
+      setOpen(null);
+      return;
     }
+    setOpen({ term });
+    const text = await postJson<{ explanation: string }>("/api/doc/term", { doc_id: docId, term }).then(
+      (data) => data.explanation,
+      (error) => (plainly(error, "That couldn’t be explained just now.")),
+    );
+    setOpen((now) => (now?.term === term ? { term, text } : now));
   }
 
-  if (glossary.length === 0) return null;
-
   return (
-    <div className="panel">
-      <h2 className="font-serif text-lg font-semibold text-ink">Legal terms, explained</h2>
-      <p className="mt-1 text-xs text-ink/55">
-        Legal papers are full of jargon. Tap a term, or ask about any word in the document.
-      </p>
-
-      <dl className="mt-4 divide-y divide-ink/10">
-        {glossary.map((g, i) => (
-          <div key={i} className="py-3 first:pt-0 last:pb-0">
-            <dt>
-              <button
-                onClick={() => explain(g.term)}
-                className="text-sm font-semibold text-ink underline decoration-gold-400/50 decoration-dotted underline-offset-4 transition hover:decoration-gold-500"
-                title={`Explain "${g.term}" in more depth`}
-              >
-                {g.term}
-              </button>
-            </dt>
-            {g.definition && (
-              <dd className="mt-0.5 text-xs leading-relaxed text-ink/65">{g.definition}</dd>
-            )}
-          </div>
-        ))}
+    <section>
+      <h3 className={HEADING}>What the legal words mean</h3>
+      <dl className="mt-4 grid gap-x-[clamp(28px,4vw,64px)] md:grid-cols-2">
+        {glossary.map(({ term, definition }) => {
+          const shown = open?.term === term;
+          return (
+            <div key={term} className="border-t border-line py-4">
+              <dt className="flex flex-wrap items-baseline justify-between gap-x-4">
+                <span className="font-print text-[20px] font-semibold">{term}</span>
+                <button
+                  type="button"
+                  aria-expanded={shown}
+                  aria-label={`${shown ? "Hide" : "Explain more"}: ${term}`}
+                  onClick={() => explain(term)}
+                  className="text-link min-h-[44px]"
+                >
+                  {shown ? "Hide" : "Explain more"}
+                </button>
+              </dt>
+              {definition && <dd>{definition}</dd>}
+              {shown && (
+                <dd role="status" className="mt-2 bg-field px-4 py-3">
+                  {open.text ?? "Looking it up in your document…"}
+                </dd>
+              )}
+            </div>
+          );
+        })}
       </dl>
-
-      {loading && (
-        <div className="mt-4 flex justify-center py-2">
-          <BrandLoader label="Searching…" size="sm" />
-        </div>
-      )}
-
-      {answer && !loading && (
-        <div className="mt-4 rounded-lg bg-gold-400/[0.06] p-4">
-          <div className="text-xs font-medium text-gold-700">
-            {answer.term}
-          </div>
-          <p className="mt-1.5 text-sm leading-relaxed text-ink/80">{answer.explanation}</p>
-        </div>
-      )}
-    </div>
+    </section>
   );
 }

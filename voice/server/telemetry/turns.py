@@ -11,6 +11,8 @@ from server.config import get_settings
 
 log = logging.getLogger("legallyai.voice.telemetry")
 
+WORDS = ("user_text", "agent_text", "tool_query")
+
 STAGES = ("endpoint_ms", "stt_final_ms", "llm_first_ms", "tool_ms", "tts_first_ms", "e2e_ms")
 
 
@@ -34,7 +36,7 @@ class TurnRecord:
     e2e_ms: int = -1
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        return {key: value for key, value in asdict(self).items() if key not in WORDS}
 
 
 class TurnLog:

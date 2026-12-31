@@ -45,6 +45,7 @@ def classify(question: str) -> RouteResult:
             max_tokens=512,
             reasoning_effort="low",
             seed=get_settings().llm_seed,
+            max_wait=15,
         )
         return _safe_parse(out)
     except Exception as e:  # noqa: BLE001

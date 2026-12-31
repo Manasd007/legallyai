@@ -4,7 +4,7 @@ import json
 import logging
 
 from config import get_settings, load_prompt
-from llm import complete
+from llm import LLMError, complete
 import legal_qa as legal_qa_mod
 import reformulate as reformulate_mod
 import retrieval as retrieval_mod
@@ -59,7 +59,7 @@ def find(question: str) -> dict:
         "Return the JSON now."
     )
 
-    out = {"situation_summary": "", "statutes": [], "note": ""}
+    out = None
     for attempt in range(2):
         try:
             raw = complete(
@@ -77,8 +77,7 @@ def find(question: str) -> dict:
         except json.JSONDecodeError as e:
             log.warning("Statute finder JSON parse failed (attempt %d): %s", attempt + 1, e)
             continue
-        except Exception as e:  # noqa: BLE001
-            log.error("Statute finder call failed: %s", e)
-            break
+    if out is None:
+        raise LLMError("The statute finder gave no usable reply.")
 
     return {**out, "related_cases": [] if weak else cases, "weak_retrieval": weak}

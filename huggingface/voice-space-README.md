@@ -12,7 +12,7 @@ pinned: false
 
 Real-time voice legal assistant for India (Hindi / English / Hinglish), the voice tier behind
 [Legally AI](https://github.com/Manasd007/legallyai). A call streams
-`mic -> Deepgram Nova-3 STT -> Silero VAD + Hinglish-adaptive endpointing -> Groq Llama
+`mic -> Deepgram Nova-3 STT -> Silero VAD + Hinglish-adaptive endpointing -> Groq gpt-oss-20b
 (tool: legal_search -> backend /api/retrieve) -> Edge TTS -> speaker`, interruptible, with a
 written summary and verified citations posted back to the app after the call.
 

@@ -12,7 +12,7 @@ and already holds FAISS + InLegalBERT in memory. The UI is the mic button in
 the Legally AI workspace composer (`frontend/components/VoiceCall.tsx`), which
 calls this service directly across origins (see `ALLOWED_ORIGINS`).
 
-Full product/architecture context: [NYAYAVOICE_PROJECT_CONTEXT.md](NYAYAVOICE_PROJECT_CONTEXT.md).
+Full product/architecture context: [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md).
 Change history and design rationale: [CHANGELOG.md](CHANGELOG.md).
 
 ## Architecture
@@ -23,8 +23,8 @@ Cascaded, fully streaming pipeline on [Pipecat](https://github.com/pipecat-ai/pi
 Browser mic ─ WebRTC ─→ Deepgram Nova-3 STT (multilingual, interim results)
     → transcript repair (legal-term normalization)
     → Silero VAD + Hinglish-adaptive endpointing
-    → Groq Llama (tool: legal_search → Legally AI /api/retrieve)
-    → Deepgram Aura-2 TTS ─ WebRTC ─→ browser playback (interruptible)
+    → Groq gpt-oss-20b (tool: legal_search → Legally AI /api/retrieve)
+    → Edge TTS (`hi-IN-SwaraNeural`) ─ WebRTC ─→ browser playback (interruptible)
 ```
 
 Side channels: live transcript over WebSocket, post-call summary with full

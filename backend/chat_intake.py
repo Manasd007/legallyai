@@ -36,6 +36,7 @@ def classify(question: str, history: list[dict] | None = None) -> Mode:
             max_tokens=512,
             reasoning_effort="low",
             seed=get_settings().llm_seed,
+            max_wait=15,
         )
         text = out.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
         mode = json.loads(text).get("mode")

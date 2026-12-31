@@ -4,7 +4,7 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
 from pipecat.workers.runner import WorkerRunner
@@ -60,7 +60,7 @@ def health() -> dict:
 
 
 @app.post("/api/offer")
-async def offer(body: dict, session_id: str) -> dict:
+async def offer(body: dict, session_id: str, authorization: str | None = Header(default=None)) -> dict:
     sdp, sdp_type = body.get("sdp"), body.get("type")
     if not sdp or not sdp_type:
         raise HTTPException(status_code=400, detail="sdp and type are required")
@@ -72,7 +72,7 @@ async def offer(body: dict, session_id: str) -> dict:
     connection = SmallWebRTCConnection(ice_servers=get_settings().ice_servers)
     await connection.initialize(sdp=sdp, type=sdp_type)
 
-    hub = SessionHub(session_id=session_id, turn_log=turn_log)
+    hub = SessionHub(session_id=session_id, turn_log=turn_log, authorization=authorization)
     sessions[session_id] = hub
     worker = build_pipeline_worker(connection, hub)
 

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import copy
 import json
 import logging
 
+import cache
 import context_assembly
 from config import get_settings, load_prompt
-from llm import complete
+from llm import LLMBusy, complete, served_by
 from retrieval import RetrievalResult
 import validator as validator_mod
 
@@ -154,6 +156,15 @@ def _render_draft(prediction: dict) -> str:
     return "\n".join(lines)
 
 
+def _prose(prediction: dict) -> str:
+    parts = [prediction.get("situation_summary"), prediction.get("reasoning")]
+    for f in prediction.get("key_factors") or []:
+        parts += [f.get("factor"), f.get("reason")]
+    parts += prediction.get("what_would_strengthen") or []
+    parts += [c.get("relevance") for c in prediction.get("cited_cases") or []]
+    return "\n".join(p for p in parts if p)
+
+
 def predict(
     reformulated_query: str,
     original_question: str,
@@ -199,6 +210,8 @@ def predict(
         except json.JSONDecodeError as e:
             log.warning("Prediction JSON parse failed (attempt %d): %s", attempt + 1, e)
             continue
+        except LLMBusy:
+            raise
         except Exception as e:  # noqa: BLE001
             log.error("Prediction call failed: %s", e)
             break
@@ -214,14 +227,24 @@ def predict_validated(
     classifier: dict | None = None,
     party_role: str | None = None,
 ) -> tuple[dict, dict]:
-    prediction = predict(reformulated_query, original_question, result, party_role=party_role)
+    context = _format_context(result)
+    draft_key = f"draft|{(party_role or '').lower()}|{original_question}|{context}"
+    kept = cache.pop(draft_key)
+    if kept:
+        prediction, writer = kept["prediction"], kept["writer"]
+    else:
+        try:
+            prediction = predict(reformulated_query, original_question, result, party_role=party_role)
+        except LLMBusy as e:
+            log.warning("No model was free to write the assessment: %s", e)
+            busy = validator_mod._pass(ok=False, skipped="busy", retry_after=e.retry_after)
+            return _uncertain_fallback(), validator_mod.public_view(busy)
+        writer = served_by()
 
     if prediction.get("reasoning") == _FALLBACK_REASONING:
         return prediction, validator_mod.public_view(validator_mod._pass(ok=False, skipped="no_answer"))
 
-    context = _format_context(result)
-
-    def _run_review(pred: dict):
+    def _run_review(pred: dict, by: str | None):
         return validator_mod.review(
             question=original_question,
             context_block=context,
@@ -231,24 +254,35 @@ def predict_validated(
             llm_outcome=pred.get("likely_outcome"),
             precedent=precedent,
             classifier=classifier,
+            prose=_prose(pred),
+            writer=by,
         )
 
-    crit = _run_review(prediction)
+    crit = _run_review(prediction, writer)
     validation = validator_mod.public_view(crit)
 
-    if crit["verdict"] == "revise" and crit.get("feedback"):
-        revised = predict(
-            reformulated_query,
-            original_question,
-            result,
-            feedback=crit["feedback"],
-            party_role=party_role,
-        )
+    if crit["verdict"] == "revise":
+        try:
+            revised = predict(
+                reformulated_query,
+                original_question,
+                result,
+                feedback=crit["feedback"],
+                party_role=party_role,
+            )
+        except LLMBusy as e:
+            log.warning("No model was free to rewrite the assessment: %s", e)
+            revised = _uncertain_fallback()
         if revised.get("reasoning") != _FALLBACK_REASONING:
-            prediction = revised
-            crit = _run_review(prediction)
-            validation = validator_mod.public_view(crit)
-            validation["revised"] = True
+            rewriter = served_by()
+            second = _run_review(revised, rewriter)
+            if validator_mod.no_worse(second, crit):
+                prediction, crit, writer = revised, second, rewriter
+                validation = validator_mod.public_view(crit)
+                validation["revised"] = True
+
+    if validation["status_reason"] == "busy":
+        cache.set(draft_key, {"prediction": copy.deepcopy(prediction), "writer": writer})
 
     ceiling = crit.get("max_confidence")
     if ceiling and prediction.get("confidence") in _VALID_CONFIDENCE:

@@ -39,5 +39,11 @@ def set(reformulated_query: str, value: dict) -> None:
     _store[_key(reformulated_query)] = (now, value)
 
 
+def pop(reformulated_query: str) -> dict | None:
+    value = get(reformulated_query)
+    _store.pop(_key(reformulated_query), None)
+    return value
+
+
 def clear() -> None:
     _store.clear()
